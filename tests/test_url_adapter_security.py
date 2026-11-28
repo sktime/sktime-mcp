@@ -3,7 +3,7 @@
 Covers:
 - Scheme enforcement (http/https only; blocks file://, ftp://, etc.)
 - Opt-in private-IP / SSRF blocking
-- Connection-level pinning to prevent DNS-rebinding attacks
+- Connection-level pinning and fail-closed checks to prevent DNS-rebinding attacks
 - Strict redirect validation (blocks redirects to private IPs and non-http/https schemes)
 - Redirect control (allow_redirects, max_redirects)
 - Download timeout enforcement
@@ -12,19 +12,28 @@ Covers:
 """
 
 import csv
+import http.client
 import http.server
 import socket
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
+import aiohttp
 import pytest
 
-from sktime_mcp.data.adapters.url_adapter import _ALLOWED_SCHEMES, UrlAdapter
+from sktime_mcp.data.adapters.url_adapter import (
+    _ALLOWED_SCHEMES,
+    SafeHTTPConnection,
+    UrlAdapter,
+    _build_safe_aiohttp_connector,
+    _validate_transport_peer,
+)
 
 
 def _write_csv(directory: str, filename: str = "data.csv", rows: int = 20) -> Path:
@@ -50,6 +59,12 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):  # noqa: A002
         pass
 
+    def do_GET(self):  # noqa: N802
+        recorded = getattr(self.server, "recorded_requests", None)
+        if recorded is not None:
+            recorded.append(self.path)
+        super().do_GET()
+
 
 class _SlowHandler(_QuietHandler):
     """Serves content with a deliberate delay per chunk."""
@@ -67,6 +82,10 @@ class _RedirectHandler(_QuietHandler):
 
     def do_GET(self):  # noqa: N802
         port = self.server.server_port
+        recorded = getattr(self.server, "recorded_requests", None)
+        if recorded is not None:
+            recorded.append(self.path)
+
         if self.path == "/redirect-to-private":
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{port}/data.csv")
@@ -78,6 +97,10 @@ class _RedirectHandler(_QuietHandler):
         elif self.path == "/redirect-to-metadata":
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+        elif self.path == "/redirect-to-rebind":
+            self.send_response(302)
+            self.send_header("Location", f"http://rebind-hop2.invalid:{port}/data.csv")
             self.end_headers()
         elif self.path == "/redirect-to-file":
             self.send_response(302)
@@ -96,7 +119,30 @@ class _RedirectHandler(_QuietHandler):
             self.send_header("Location", f"http://127.0.0.1:{port}/redirect-loop")
             self.end_headers()
         else:
-            super().do_GET()
+            # Avoid double-counting self.path when delegating to SimpleHTTPRequestHandler
+            http.server.SimpleHTTPRequestHandler.do_GET(self)
+
+
+@contextmanager
+def _start_local_server(handler_cls: type, *, rows: int = 20):
+    """Start a local HTTPServer on 127.0.0.1 with request tracking."""
+    tmp = tempfile.TemporaryDirectory()
+    csv_path = _write_csv(tmp.name, rows=rows)
+    port = _find_free_port()
+
+    handler_factory = partial(handler_cls, directory=tmp.name)
+    httpd = http.server.HTTPServer(("127.0.0.1", port), handler_factory)
+    httpd.recorded_requests = []  # type: ignore[attr-defined]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        yield f"http://127.0.0.1:{port}", csv_path.name, tmp, httpd.recorded_requests  # type: ignore[attr-defined]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        tmp.cleanup()
 
 
 @pytest.fixture()
@@ -105,22 +151,18 @@ def local_csv_server():
 
     Yields ``(base_url, csv_filename, temp_dir)``.
     """
-    tmp = tempfile.TemporaryDirectory()
-    csv_path = _write_csv(tmp.name)
-    port = _find_free_port()
+    with _start_local_server(_QuietHandler) as (base_url, filename, tmp, _recorded):
+        yield base_url, filename, tmp
 
-    # functools.partial binds the ``directory`` kwarg so each handler
-    # instance serves from the temp dir instead of os.getcwd().
-    handler_factory = partial(_QuietHandler, directory=tmp.name)
 
-    httpd = http.server.HTTPServer(("127.0.0.1", port), handler_factory)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
+@pytest.fixture()
+def tracked_csv_server():
+    """Spin up a local HTTP server serving a small 3-row CSV and recording GET paths.
 
-    yield f"http://127.0.0.1:{port}", csv_path.name, tmp
-
-    httpd.shutdown()
-    tmp.cleanup()
+    Yields ``(base_url, csv_filename, recorded_requests)``.
+    """
+    with _start_local_server(_QuietHandler, rows=3) as (base_url, filename, _tmp, recorded):
+        yield base_url, filename, recorded
 
 
 @pytest.fixture()
@@ -129,20 +171,8 @@ def slow_server():
 
     Yields ``(base_url, csv_filename, temp_dir)``.
     """
-    tmp = tempfile.TemporaryDirectory()
-    _write_csv(tmp.name)
-    port = _find_free_port()
-
-    handler_factory = partial(_SlowHandler, directory=tmp.name)
-
-    httpd = http.server.HTTPServer(("127.0.0.1", port), handler_factory)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-
-    yield f"http://127.0.0.1:{port}", "data.csv", tmp
-
-    httpd.shutdown()
-    tmp.cleanup()
+    with _start_local_server(_SlowHandler) as (base_url, filename, tmp, _recorded):
+        yield base_url, filename, tmp
 
 
 @pytest.fixture()
@@ -151,20 +181,94 @@ def redirect_server():
 
     Yields ``(base_url, csv_filename, temp_dir)``.
     """
-    tmp = tempfile.TemporaryDirectory()
-    csv_path = _write_csv(tmp.name)
-    port = _find_free_port()
+    with _start_local_server(_RedirectHandler) as (base_url, filename, tmp, _recorded):
+        yield base_url, filename, tmp
 
-    handler_factory = partial(_RedirectHandler, directory=tmp.name)
 
-    httpd = http.server.HTTPServer(("127.0.0.1", port), handler_factory)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
+@pytest.fixture()
+def tracked_redirect_server():
+    """Spin up a redirect server that records every GET path received.
 
-    yield f"http://127.0.0.1:{port}", csv_path.name, tmp
+    Yields ``(base_url, csv_filename, recorded_requests)``.
+    """
+    with _start_local_server(_RedirectHandler) as (base_url, filename, _tmp, recorded):
+        yield base_url, filename, recorded
 
-    httpd.shutdown()
-    tmp.cleanup()
+
+@contextmanager
+def _route_public_hop_to_local_server(
+    public_host: str,
+    local_port: int,
+    *,
+    rebind_host: str | None = None,
+):
+    """Allow Hop 1 (*public_host*) to reach 127.0.0.1:*local_port* as a public IP.
+
+    Every subsequent hop—including redirects to loopback/private IPs and any
+    DNS-rebinding *rebind_host*—passes through unmodified production validation,
+    resolver, connector, and socket checks.
+    """
+    real_getaddrinfo = socket.getaddrinfo
+    real_create_connection = socket.create_connection
+    orig_sync_connect = SafeHTTPConnection.connect
+    orig_aiohttp_wrap = aiohttp.TCPConnector._wrap_create_connection
+
+    def custom_getaddrinfo(host, p, *args, **kwargs):
+        if host == public_host:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", p or local_port))]
+        if rebind_host and host == rebind_host:
+            if p is None:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
+            return real_getaddrinfo("127.0.0.1", local_port, *args, **kwargs)
+        return real_getaddrinfo(host, p, *args, **kwargs)
+
+    def custom_sync_connect(self):
+        if self.host == public_host:
+            self.sock = real_create_connection(
+                ("127.0.0.1", local_port), self.timeout, self.source_address
+            )
+            return None
+        return orig_sync_connect(self)
+
+    class _PublicHopTransportProxy:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+
+        def get_extra_info(self, name, default=None):
+            if name == "socket":
+                return None
+            if name == "peername":
+                return ("93.184.216.34", local_port)
+            return self._wrapped.get_extra_info(name, default)
+
+        def __getattr__(self, item):
+            return getattr(self._wrapped, item)
+
+    async def custom_aiohttp_wrap(self, *args, addr_infos, req, **kwargs):
+        if req.url.host == public_host:
+            local_addr_infos = [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("127.0.0.1", local_port),
+                )
+            ]
+            transp, proto = await orig_aiohttp_wrap(
+                self, *args, addr_infos=local_addr_infos, req=req, **kwargs
+            )
+            proxy = _PublicHopTransportProxy(transp)
+            proto.transport = proxy
+            return proxy, proto
+        return await orig_aiohttp_wrap(self, *args, addr_infos=addr_infos, req=req, **kwargs)
+
+    with (
+        patch("socket.getaddrinfo", side_effect=custom_getaddrinfo),
+        patch.object(SafeHTTPConnection, "connect", custom_sync_connect),
+        patch.object(aiohttp.TCPConnector, "_wrap_create_connection", custom_aiohttp_wrap),
+    ):
+        yield
 
 
 class TestSchemeEnforcement:
@@ -397,82 +501,135 @@ class TestConfigValidation:
 
 
 class TestRedirectSecurity:
-    """Redirect validation and SSRF boundary enforcement."""
+    """Redirect validation and SSRF boundary enforcement across actual redirect hops."""
 
-    def test_redirect_to_loopback_blocked_sync(self, redirect_server):
-        """Redirecting to loopback must be rejected when block_private_ips=True."""
-        base_url, _, _ = redirect_server
-        adapter = UrlAdapter(
-            {
-                "url": f"{base_url}/redirect-to-private",
-                "block_private_ips": True,
-            }
-        )
-        with pytest.raises(ValueError, match="private/internal"):
-            adapter.load()
-
-    @pytest.mark.asyncio
-    async def test_redirect_to_loopback_blocked_async(self, redirect_server):
-        """Async load redirecting to loopback must be rejected when block_private_ips=True."""
-        base_url, _, _ = redirect_server
-        adapter = UrlAdapter(
-            {
-                "url": f"{base_url}/redirect-to-private",
-                "block_private_ips": True,
-            }
-        )
-        with pytest.raises(ValueError, match="private/internal"):
-            await adapter.load_async()
-
-    def test_redirect_to_10_range_blocked_sync(self, redirect_server):
-        """Redirecting to private 10.0.0.0/8 must be rejected when block_private_ips=True."""
-        base_url, _, _ = redirect_server
-        adapter = UrlAdapter(
-            {
-                "url": f"{base_url}/redirect-to-10",
-                "block_private_ips": True,
-            }
-        )
-        with pytest.raises(ValueError, match="private/internal"):
-            adapter.load()
+    def test_redirect_to_loopback_blocked_sync(self, tracked_redirect_server):
+        """Public Hop 1 redirects to loopback; Hop 2 must be rejected after Hop 1 runs."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-private",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                adapter.load()
+        assert recorded == ["/redirect-to-private"]
 
     @pytest.mark.asyncio
-    async def test_redirect_to_10_range_blocked_async(self, redirect_server):
-        """Async redirecting to 10.0.0.0/8 must be rejected when block_private_ips=True."""
-        base_url, _, _ = redirect_server
-        adapter = UrlAdapter(
-            {
-                "url": f"{base_url}/redirect-to-10",
-                "block_private_ips": True,
-            }
-        )
-        with pytest.raises(ValueError, match="private/internal"):
-            await adapter.load_async()
+    async def test_redirect_to_loopback_blocked_async(self, tracked_redirect_server):
+        """Async public Hop 1 redirects to loopback; Hop 2 must be rejected."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-private",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                await adapter.load_async()
+        assert recorded == ["/redirect-to-private"]
 
-    def test_redirect_to_metadata_endpoint_blocked_sync(self, redirect_server):
-        """Redirecting to cloud metadata 169.254.169.254 must be blocked."""
-        base_url, _, _ = redirect_server
-        adapter = UrlAdapter(
-            {
-                "url": f"{base_url}/redirect-to-metadata",
-                "block_private_ips": True,
-            }
-        )
-        with pytest.raises(ValueError, match="private/internal"):
-            adapter.load()
+    def test_redirect_to_10_range_blocked_sync(self, tracked_redirect_server):
+        """Public Hop 1 redirects to 10.0.0.0/8; Hop 2 must be rejected."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-10",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                adapter.load()
+        assert recorded == ["/redirect-to-10"]
 
     @pytest.mark.asyncio
-    async def test_redirect_to_metadata_endpoint_blocked_async(self, redirect_server):
-        """Async redirecting to cloud metadata 169.254.169.254 must be blocked."""
-        base_url, _, _ = redirect_server
-        adapter = UrlAdapter(
-            {
-                "url": f"{base_url}/redirect-to-metadata",
-                "block_private_ips": True,
-            }
-        )
-        with pytest.raises(ValueError, match="private/internal"):
-            await adapter.load_async()
+    async def test_redirect_to_10_range_blocked_async(self, tracked_redirect_server):
+        """Async public Hop 1 redirects to 10.0.0.0/8; Hop 2 must be rejected."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-10",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                await adapter.load_async()
+        assert recorded == ["/redirect-to-10"]
+
+    def test_redirect_to_metadata_endpoint_blocked_sync(self, tracked_redirect_server):
+        """Public Hop 1 redirects to 169.254.169.254; Hop 2 must be blocked."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-metadata",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                adapter.load()
+        assert recorded == ["/redirect-to-metadata"]
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_metadata_endpoint_blocked_async(self, tracked_redirect_server):
+        """Async public Hop 1 redirects to 169.254.169.254; Hop 2 must be blocked."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-metadata",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                await adapter.load_async()
+        assert recorded == ["/redirect-to-metadata"]
+
+    def test_redirect_hop_dns_rebinding_blocked_sync(self, tracked_redirect_server):
+        """Hop 1 redirects to a host that passes pre-flight DNS then rebinds to 127.0.0.1."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server(
+            "public-hop.invalid", port, rebind_host="rebind-hop2.invalid"
+        ):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-rebind",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                adapter.load()
+        assert recorded == ["/redirect-to-rebind"]
+
+    @pytest.mark.asyncio
+    async def test_redirect_hop_dns_rebinding_blocked_async(self, tracked_redirect_server):
+        """Async Hop 1 redirects to a host that passes pre-flight DNS then rebinds."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server(
+            "public-hop.invalid", port, rebind_host="rebind-hop2.invalid"
+        ):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-rebind",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                await adapter.load_async()
+        assert recorded == ["/redirect-to-rebind"]
 
     def test_redirect_to_file_scheme_blocked_sync(self, redirect_server):
         """Redirecting to file:/// must be rejected regardless of block_private_ips."""
@@ -601,23 +758,23 @@ class TestRedirectSecurity:
 
 
 class TestDnsRebindingPrevention:
-    """Verify that socket-level peer IP validation catches DNS-rebinding bypasses."""
+    """Verify connector/resolver/socket checks prevent DNS rebinding before any request."""
 
-    def test_dns_rebinding_blocked_sync(self, local_csv_server):
-        """Pre-flight DNS passes (public IP), but socket connects to private IP."""
-        base_url, filename, _ = local_csv_server
+    def test_dns_rebinding_blocked_sync(self, tracked_csv_server):
+        """Pre-flight DNS passes (public IP), connect-time lookup rebinds to loopback."""
+        base_url, filename, recorded = tracked_csv_server
         port = int(urlparse(base_url).port)
         real_getaddrinfo = socket.getaddrinfo
 
-        call_count = 0
+        preflight_lookups = 0
+        connect_lookups = 0
 
         def rebinding_getaddrinfo(host, p, *args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                # Pre-flight check simulates resolving to a public IP
-                return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", p or 0))]
-            # Socket connection time resolves to local loopback (127.0.0.1)
+            nonlocal preflight_lookups, connect_lookups
+            if p is None:
+                preflight_lookups += 1
+                return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
+            connect_lookups += 1
             return real_getaddrinfo("127.0.0.1", port, *args, **kwargs)
 
         with patch("socket.getaddrinfo", side_effect=rebinding_getaddrinfo):
@@ -630,20 +787,31 @@ class TestDnsRebindingPrevention:
             with pytest.raises(ValueError, match="private/internal"):
                 adapter.load()
 
+        assert preflight_lookups == 1
+        assert connect_lookups >= 1
+        assert recorded == []
+
     @pytest.mark.asyncio
-    async def test_dns_rebinding_blocked_async(self, local_csv_server):
-        """Async pre-flight DNS passes (public IP), but socket connects to private IP."""
-        base_url, filename, _ = local_csv_server
+    async def test_dns_rebinding_blocked_async(self, tracked_csv_server):
+        """Both pre-flight checks return public IP; connector lookup rebinds to loopback.
+
+        Reproduces the small-response bypass where aiohttp could otherwise release
+        the connection before post-response peer inspection: the connector/resolver
+        must reject BEFORE sending GET /data.csv.
+        """
+        base_url, filename, recorded = tracked_csv_server
         port = int(urlparse(base_url).port)
         real_getaddrinfo = socket.getaddrinfo
 
-        call_count = 0
+        preflight_lookups = 0
+        connector_lookups = 0
 
         def rebinding_getaddrinfo(host, p, *args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", p or 0))]
+            nonlocal preflight_lookups, connector_lookups
+            if p is None:
+                preflight_lookups += 1
+                return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
+            connector_lookups += 1
             return real_getaddrinfo("127.0.0.1", port, *args, **kwargs)
 
         with patch("socket.getaddrinfo", side_effect=rebinding_getaddrinfo):
@@ -655,3 +823,73 @@ class TestDnsRebindingPrevention:
             )
             with pytest.raises(ValueError, match="private/internal"):
                 await adapter.load_async()
+
+        assert preflight_lookups == 2
+        assert connector_lookups >= 1
+        assert recorded == []
+
+    @pytest.mark.asyncio
+    async def test_async_connector_blocks_ip_literal_directly(self, tracked_csv_server):
+        """Safe connector blocks IP literals even when _validate_url is bypassed."""
+        base_url, filename, recorded = tracked_csv_server
+        connector = _build_safe_aiohttp_connector(aiohttp)
+        async with aiohttp.ClientSession(connector=connector) as session:
+            with pytest.raises(ValueError, match="private/internal"):
+                await session.get(f"{base_url}/{filename}", allow_redirects=False)
+        assert recorded == []
+
+    @pytest.mark.asyncio
+    async def test_async_fails_closed_when_peer_validation_unavailable(self, tracked_csv_server):
+        """load_async must fail closed if transport or peer info is unavailable."""
+        _validate_transport_peer_cases = [None]
+        mock_transport = MagicMock()
+        mock_transport.get_extra_info.return_value = None
+        _validate_transport_peer_cases.append(mock_transport)
+
+        for bad_transport in _validate_transport_peer_cases:
+            with pytest.raises(ValueError, match="unavailable"):
+                _validate_transport_peer(bad_transport)
+
+        base_url, filename, recorded = tracked_csv_server
+        port = int(urlparse(base_url).port)
+        fake_public = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
+
+        fake_conn = MagicMock()
+        fake_conn.transport = None
+
+        with (
+            patch("socket.getaddrinfo", return_value=fake_public),
+            patch.object(aiohttp.TCPConnector, "connect", return_value=fake_conn),
+        ):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public.invalid:{port}/{filename}",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="unavailable"):
+                await adapter.load_async()
+
+        assert recorded == []
+
+    def test_sync_fails_closed_when_socket_unavailable(self):
+        """SafeHTTPConnection must fail closed when socket/peer info is unavailable."""
+        conn = SafeHTTPConnection("example.com", 80)
+        with (
+            patch.object(http.client.HTTPConnection, "connect", lambda self: None),
+            pytest.raises(ValueError, match="unavailable"),
+        ):
+            conn.connect()
+
+        fake_sock = MagicMock()
+        fake_sock.getpeername.return_value = None
+        conn2 = SafeHTTPConnection("example.com", 80)
+
+        def set_bad_sock(self):
+            self.sock = fake_sock
+
+        with (
+            patch.object(http.client.HTTPConnection, "connect", set_bad_sock),
+            pytest.raises(ValueError, match="unavailable"),
+        ):
+            conn2.connect()
