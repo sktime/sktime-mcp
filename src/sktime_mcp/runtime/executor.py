@@ -11,23 +11,33 @@ import inspect
 import logging
 import uuid
 from collections import deque
+from functools import lru_cache
 from typing import Any
 
 import pandas as pd
+from pandas.tseries.frequencies import to_offset as _to_offset
 
+from sktime_mcp.redaction import RedactingFilter
 from sktime_mcp.registry.interface import get_registry
 from sktime_mcp.runtime.handles import get_handle_manager
 from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
 
 logger = logging.getLogger(__name__)
+logger.addFilter(RedactingFilter())
 
 
 # Dynamically discover all available sktime demo datasets at import time.
 # This replaces the old hardcoded dictionary and automatically exposes every
 # load_* function in sktime.datasets to the MCP server.
+# Loaders that need a network download or expand to hundreds of MB. They are
+# not "demo" data and loading them can exhaust memory on a laptop.
+_HEAVY_DATASETS = frozenset({"m5", "solar", "unit_test_tsf"})
+
+
 def _discover_demo_datasets() -> dict:
     """Return a mapping of dataset name -> dotted module path for every
-    zero-argument ``load_*`` function exported by ``sktime.datasets``."""
+    zero-argument ``load_*`` function exported by ``sktime.datasets``,
+    excluding loaders that download or are very large."""
     try:
         import sktime.datasets as _ds_module
 
@@ -35,6 +45,7 @@ def _discover_demo_datasets() -> dict:
             name.removeprefix("load_"): f"sktime.datasets.{name}"
             for name, obj in inspect.getmembers(_ds_module, inspect.isfunction)
             if name.startswith("load_")
+            and name.removeprefix("load_") not in _HEAVY_DATASETS
             and all(
                 p.default is not inspect.Parameter.empty
                 for p in inspect.signature(obj).parameters.values()
@@ -46,6 +57,91 @@ def _discover_demo_datasets() -> dict:
 
 
 _DEMO_DATASETS: dict | None = None
+_DATASET_KINDS: dict[str, str] = {}
+
+
+def _is_panel(obj: Any) -> bool:
+    """True for sktime panel containers: nested DataFrames, MultiIndex frames, 3D arrays."""
+    if isinstance(obj, pd.DataFrame):
+        if isinstance(obj.index, pd.MultiIndex):
+            return True
+        return len(obj) > 0 and any(isinstance(v, pd.Series) for v in obj.iloc[0])
+    return hasattr(obj, "ndim") and getattr(obj, "ndim", 0) == 3
+
+
+def _is_label_vector(obj: Any, n: int) -> bool:
+    """True for a 1-D array/Series with one target per panel instance."""
+    if isinstance(obj, pd.Series):
+        return len(obj) == n
+    return hasattr(obj, "ndim") and getattr(obj, "ndim", 0) == 1 and len(obj) == n
+
+
+def _panel_instance_count(panel: Any) -> int:
+    """Count instances, not individual time observations in a MultiIndex panel."""
+    if isinstance(panel, pd.DataFrame) and isinstance(panel.index, pd.MultiIndex):
+        return panel.index.droplevel(-1).nunique()
+    return len(panel)
+
+
+@lru_cache(maxsize=1)
+def _dataset_task_metadata() -> dict[str, str]:
+    """Read declared task tags without loading or instantiating dataset classes."""
+    from sktime.registry import all_estimators
+
+    kinds = {
+        "classifier": "classification",
+        "regressor": "regression",
+        "forecaster": "forecasting",
+        "detector": "detection",
+    }
+    metadata = {}
+    for _, dataset in all_estimators(estimator_types="dataset"):
+        loader = getattr(dataset, "loader_func", None)
+        if not inspect.isfunction(loader):
+            continue
+        tasks = dataset.get_class_tag("task_type", [])
+        if isinstance(tasks, str):
+            tasks = [tasks]
+        if len(tasks) == 1 and tasks[0] in kinds:
+            metadata[loader.__name__.removeprefix("load_")] = kinds[tasks[0]]
+    return metadata
+
+
+def _split_dataset_tuple(data: tuple) -> tuple[Any, Any | None]:
+    """Map a loader's tuple onto canonical ``(y, X)`` by inspecting shapes.
+
+    sktime loaders return three shapes: ``(X_panel, y_labels)`` for
+    classification/regression, ``(y_series, X_exog)`` for forecasting, and
+    ``(y_series, period, change_points)`` for segmentation. Deciding by
+    shape instead of a name list keeps every dataset in the catalogue
+    loadable through the same ``y``/``X`` convention.
+    """
+    first = data[0]
+    second = data[1] if len(data) > 1 else None
+    if (
+        _is_panel(first)
+        and second is not None
+        and _is_label_vector(second, _panel_instance_count(first))
+    ):
+        return second, first  # y = labels, X = panel
+    if isinstance(second, (pd.DataFrame, pd.Series)):
+        return first, second  # y = target series, X = exogenous frame
+    return first, None  # segmentation and single-output tuples: y only
+
+
+def _classify_dataset(y: Any, X: Any | None, data: Any, name: str | None = None) -> str:
+    """Use dataset task tags, falling back to the loaded target's data contract."""
+    if name is not None and name in _dataset_task_metadata():
+        return _dataset_task_metadata()[name]
+    if X is not None and _is_panel(X):
+        from sklearn.utils.multiclass import type_of_target
+
+        if type_of_target(y).startswith("continuous"):
+            return "regression"
+        return "classification"
+    if isinstance(data, tuple) and len(data) >= 3 and isinstance(y, pd.Series):
+        return "detection"
+    return "forecasting"
 
 
 def _get_demo_datasets() -> dict:
@@ -82,10 +178,94 @@ def _to_period_index_if_possible(obj: Any) -> Any:
                 return obj
             idx = pd.DatetimeIndex(idx, freq=inferred)
         converted = obj.copy()
-        converted.index = idx.to_period()
+        months = _anchored_months(idx.freq)
+        if months is not None:
+            # Monthly data anchored mid-month (e.g. the 15th) carries a plain
+            # DateOffset(months=n) which has no period alias; map it to "M".
+            converted.index = idx.to_period("M" if months == 1 else f"{months}M")
+        else:
+            converted.index = idx.to_period()
         return converted
     except (ValueError, TypeError):
         return obj
+
+
+def _anchored_months(freq: Any) -> int | None:
+    """Number of months in a plain ``pd.DateOffset(months=n)``; None for any other offset."""
+    if type(freq) is pd.DateOffset and set(freq.kwds) == {"months"}:
+        return int(freq.kwds["months"]) * int(freq.n)
+    return None
+
+
+def _infer_freq_from_regular_window(index: pd.DatetimeIndex, max_windows: int = 50) -> str | None:
+    """``pd.infer_freq`` over sliding 3-point windows; first recognised alias wins.
+
+    ``pd.infer_freq`` needs the whole index to be regular, so a single gap
+    defeats it. A 3-point window of consecutive timestamps is enough for pandas
+    to name anchored aliases such as ``W-MON``, ``30min``, ``QS-OCT`` or ``B``.
+    The caller still verifies the alias against the full index.
+    """
+    for start in range(0, min(max_windows, len(index) - 2)):
+        try:
+            inferred = pd.infer_freq(index[start : start + 3])
+        except (ValueError, TypeError):
+            inferred = None
+        if inferred is not None:
+            return inferred
+    return None
+
+
+def _step_matches_interval(index: pd.DatetimeIndex, freq: Any, interval: pd.Timedelta) -> bool:
+    """True if one *freq* step from the first timestamp is within 15% of *interval*.
+
+    Guards the window-inferred alias: three points one minute apart inside
+    30-minute data would otherwise suggest "min", and every timestamp *is* on a
+    minute boundary, so the subset check alone would let the series be blown
+    up 30-fold. Anchored offsets vary a little (28-31 days per month, 90-92 per
+    quarter), hence the tolerance.
+    """
+    try:
+        step = (index.min() + _to_offset(freq)) - index.min()
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return abs(step - interval) <= 0.15 * interval
+
+
+def _candidate_frequencies(index: pd.DatetimeIndex, most_common_diff: pd.Timedelta) -> list[Any]:
+    """Frequencies worth trying for *index*, most specific first.
+
+    Every candidate is later checked with ``index.isin(pd.date_range(...))``;
+    nothing here is trusted on its own.
+    """
+    candidates: list[Any] = []
+    inferred = _infer_freq_from_regular_window(index)
+    if inferred is not None and _step_matches_interval(index, inferred, most_common_diff):
+        candidates.append(inferred)
+    days = most_common_diff.days
+    if most_common_diff == pd.Timedelta(days=7):
+        # Weekly anchored on the weekday of the first timestamp, not "W" (= W-SUN).
+        candidates.append(f"W-{index.min().strftime('%a').upper()}")
+    elif 28 <= days <= 31 and most_common_diff == pd.Timedelta(days=days):
+        # Monthly on an arbitrary day of the month (e.g. the 15th): pandas has
+        # no alias, but a DateOffset anchored on the first timestamp walks it.
+        candidates.append(pd.DateOffset(months=1))
+    elif most_common_diff > pd.Timedelta(0):
+        candidates.append(_to_offset(most_common_diff))
+    return candidates
+
+
+def _missing_values_report(y: Any, X: Any) -> dict[str, int]:
+    """Per-column NaN counts of the stored data, as plain ints (load-response shape)."""
+    report: dict[str, int] = {}
+    for obj in (y, X):
+        if obj is None:
+            continue
+        if isinstance(obj, pd.DataFrame):
+            report.update({str(col): int(n) for col, n in obj.isna().sum().items()})
+        else:
+            name = obj.name if getattr(obj, "name", None) is not None else "target"
+            report[str(name)] = int(obj.isna().sum())
+    return report
 
 
 # Max forecast rows returned inline before truncation (NB-22). Normal horizons
@@ -267,6 +447,76 @@ def _resolve_metric_scoring(metric_name: str) -> Any | None:
         return None
 
 
+def _positive_integer(value: Any, name: str) -> int:
+    """Accept JSON integer values (including integral floats), excluding booleans."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def _validate_fh(fh: Any) -> int:
+    """Validate the horizon without allocating a range or copying a list."""
+    from sktime_mcp.config import settings
+
+    if fh is None:
+        horizon = 1
+    elif isinstance(fh, (list, tuple)):
+        if not fh:
+            raise ValueError("fh must not be an empty list")
+        horizon = max(_positive_integer(step, "fh") for step in fh)
+    else:
+        horizon = _positive_integer(fh, "fh")
+    cap = settings.max_horizon
+    if horizon > cap:
+        raise ValueError(
+            f"fh exceeds SKTIME_MCP_MAX_HORIZON={cap}; requested maximum step {horizon}"
+        )
+    return horizon
+
+
+def _normalize_fh(fh: Any) -> list[int]:
+    """Materialize validated steps only after the caller checks CV geometry."""
+    horizon = _validate_fh(fh)
+    if fh is None:
+        return [1]
+    if isinstance(fh, (list, tuple)):
+        return sorted({_positive_integer(step, "fh") for step in fh})
+    return list(range(1, horizon + 1))
+
+
+def _check_step_length(step_length: Any) -> int:
+    return _positive_integer(step_length, "step_length")
+
+
+def _evaluate_window(n: int, cv_folds: Any, initial_window: Any, horizon: int, step: int) -> int:
+    """Validate fold geometry without creating horizons, splitters or jobs."""
+    if initial_window is not None:
+        window = _positive_integer(initial_window, "initial_window")
+        if window > n - horizon:
+            raise ValueError(
+                f"initial_window must be between 1 and n-max(fh)={n - horizon} "
+                f"(series has {n} observations, max(fh)={horizon}), got {initial_window}"
+            )
+        return window
+    folds = _positive_integer(cv_folds, "cv_folds")
+    minimum = horizon + (folds - 1) * step + 1
+    if n < minimum:
+        maximum = (n - horizon - 1) // step + 1
+        hint = (
+            f"cv_folds must be between 1 and {maximum} for this series"
+            if maximum >= 1
+            else f"even a single fold needs {horizon + 1} observations"
+        )
+        raise ValueError(
+            f"series too short for cv_folds={folds}, max(fh)={horizon}, "
+            f"step_length={step}: needs at least {minimum} observations "
+            f"(max(fh) + (cv_folds - 1) * step_length + 1), but the series has {n}; {hint}"
+        )
+    return n - horizon - (folds - 1) * step
+
+
 def _run_evaluate(
     instance: Any,
     y: Any,
@@ -274,9 +524,16 @@ def _run_evaluate(
     cv_folds: int,
     scoring: Any | None,
     initial_window: int | None,
-) -> tuple[list[dict[str, Any]], dict[str, float], dict[str, dict[str, float]]]:
+    fh: Any = None,
+    step_length: int = 1,
+) -> tuple[list[dict[str, Any]], dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
     """
     Run sktime.evaluate with an expanding-window splitter and summarize results.
+
+    Each fold trains on an expanding window and scores the ``fh`` steps after
+    its cutoff; cutoffs advance by ``step_length``. Without ``initial_window``,
+    the initial window is chosen so that exactly ``cv_folds`` folds fit, the
+    last one ending at the final observation.
 
     Returns
     -------
@@ -286,6 +543,9 @@ def _run_evaluate(
         Mean value per ``test_*`` metric column.
     summary : dict
         Mean, std, min, max per ``test_*`` metric column.
+    cv_info : dict
+        The splitter configuration actually used: ``initial_window``, ``fh``
+        (list of steps) and ``step_length``.
     """
     from sktime.forecasting.model_evaluation import evaluate
 
@@ -294,23 +554,14 @@ def _run_evaluate(
     except ImportError:  # pragma: no cover - sktime < 0.29
         from sktime.forecasting.model_selection import ExpandingWindowSplitter
 
-    n = len(y)
-    if initial_window is not None:
-        if not 1 <= initial_window < n:
-            raise ValueError(
-                f"initial_window must be between 1 and n-1={n - 1} "
-                f"(series has {n} observations), got {initial_window}"
-            )
-        win = initial_window
-    else:
-        folds = int(cv_folds)
-        if not 1 <= folds <= n - 1:
-            raise ValueError(
-                f"cv_folds must be between 1 and n-1={n - 1} "
-                f"(series has {n} observations), got {folds}"
-            )
-        win = n - folds
-    cv = ExpandingWindowSplitter(initial_window=win, step_length=1, fh=[1])
+    horizon = _validate_fh(fh)
+    step = _check_step_length(step_length)
+    win = _evaluate_window(len(y), cv_folds, initial_window, horizon, step)
+    # Geometry bounds the allocation by the available series length, even if
+    # an administrator configures a very large horizon cap.
+    fh_steps = _normalize_fh(fh)
+    cv = ExpandingWindowSplitter(initial_window=win, step_length=step, fh=fh_steps)
+    cv_info = {"initial_window": win, "fh": fh_steps, "step_length": step}
 
     # error_score="raise" — sktime's default (np.nan) swallows per-fold
     # exceptions and reports success with all-NaN metrics
@@ -332,7 +583,36 @@ def _run_evaluate(
         }
         for c in metric_cols
     }
-    return fold_results, metrics, summary
+    return fold_results, metrics, summary, cv_info
+
+
+def _build_evaluate_result(
+    fold_results: list[dict[str, Any]],
+    metrics: dict[str, float],
+    summary: dict[str, dict[str, float]],
+    cv_info: dict[str, Any],
+    cv_folds: int,
+    initial_window: int | None,
+) -> dict[str, Any]:
+    """Assemble the evaluate response shared by the sync and async paths.
+
+    ``cv_folds_requested`` is echoed only when ``cv_folds`` actually drove the
+    fold count; with an explicit ``initial_window`` it is ignored, so echoing
+    it would be misleading (#556 / F-53).
+    """
+    result: dict[str, Any] = {
+        "success": True,
+        "metrics": metrics,
+        "fold_results": fold_results,
+        "summary": summary,
+        "cv_folds_run": len(fold_results),
+        "initial_window": cv_info["initial_window"],
+        "fh": cv_info["fh"],
+        "step_length": cv_info["step_length"],
+    }
+    if initial_window is None:
+        result["cv_folds_requested"] = cv_folds
+    return result
 
 
 def _merge_adapter_validation_warnings(
@@ -767,24 +1047,11 @@ class Executor:
             data = loader()
 
             if isinstance(data, tuple):
-                # sktime classifier/clusterer datasets return (X-panel, y-labels)
-                # whereas forecaster datasets return (y-target, X-exog)
-                if name in (
-                    "arrow_head",
-                    "italy_power_demand",
-                    "basic_motions",
-                    "gunpoint",
-                    "osuleaf",
-                    "plaid",
-                ):
-                    X, y = data[0], data[1] if len(data) > 1 else None
-                    primary = X
-                else:
-                    y, X = data[0], data[1] if len(data) > 1 else None
-                    primary = y
+                y, X = _split_dataset_tuple(data)
             else:
                 y, X = data, None
-                primary = y
+            primary = X if X is not None and _is_panel(X) else y
+            _DATASET_KINDS.setdefault(name, _classify_dataset(y, X, data, name=name))
 
             return {
                 "success": True,
@@ -1492,6 +1759,8 @@ class Executor:
         cv_folds: int = 3,
         metric: str | None = None,
         initial_window: int | None = None,
+        fh: int | list[int] | None = None,
+        step_length: int = 1,
         job_id: str | None = None,
     ) -> dict[str, Any]:
         """Async version of evaluate with job tracking."""
@@ -1528,9 +1797,11 @@ class Executor:
             await asyncio.sleep(0.01)
 
             loop = asyncio.get_running_loop()
-            fold_results, metrics, summary = await loop.run_in_executor(
+            fold_results, metrics, summary, cv_info = await loop.run_in_executor(
                 None,
-                lambda: _run_evaluate(instance, _y, _X, cv_folds, scoring, initial_window),
+                lambda: _run_evaluate(
+                    instance, _y, _X, cv_folds, scoring, initial_window, fh, step_length
+                ),
             )
 
             # Step 3: Summarize results
@@ -1539,14 +1810,9 @@ class Executor:
             )
             await asyncio.sleep(0.01)
 
-            result = {
-                "success": True,
-                "metrics": metrics,
-                "fold_results": fold_results,
-                "summary": summary,
-                "cv_folds_run": len(fold_results),
-                "cv_folds_requested": cv_folds,
-            }
+            result = _build_evaluate_result(
+                fold_results, metrics, summary, cv_info, cv_folds, initial_window
+            )
             if sources["exogenous"]:
                 result["exogenous"] = sources["exogenous"]
             self._job_manager.update_job(
@@ -1572,6 +1838,15 @@ class Executor:
     def list_datasets(self) -> list[str]:
         """List available demo datasets."""
         return list(_get_demo_datasets().keys())
+
+    def dataset_kinds(self) -> dict[str, str]:
+        """Map every demo dataset to its task bucket, loading each once and caching."""
+        for name in _get_demo_datasets():
+            if name not in _DATASET_KINDS:
+                res = self.load_dataset(name)
+                if not res["success"]:
+                    _DATASET_KINDS[name] = "unavailable"
+        return {name: _DATASET_KINDS[name] for name in _get_demo_datasets()}
 
     def load_data_source(self, config: dict[str, Any]) -> dict[str, Any]:
         """
@@ -1846,7 +2121,7 @@ class Executor:
 
         # 1. Remove duplicates
         if remove_duplicates and y.index.duplicated().any():
-            n_duplicates = y.index.duplicated().sum()
+            n_duplicates = int(y.index.duplicated().sum())
             y = y[~y.index.duplicated(keep="first")]
             if X is not None:
                 X = X[~X.index.duplicated(keep="first")]
@@ -1859,65 +2134,82 @@ class Executor:
         if X is not None:
             X = X.sort_index()
 
-        # 3. Infer and set frequency
-        if auto_infer_freq:
-            freq = getattr(y.index, "freq", None)
+        # 3. Infer and set frequency. Only a DatetimeIndex without a freq needs
+        # this (a PeriodIndex always carries one). Every candidate frequency is
+        # verified against the observed timestamps before reindexing: reindexing
+        # onto a mis-anchored range (monthly data on the 15th -> "MS", weekly
+        # Mondays -> "W" = W-SUN) used to replace every value with NaN (#556).
+        freq_to_set: Any = None
+        if (
+            auto_infer_freq
+            and isinstance(y.index, pd.DatetimeIndex)
+            and y.index.freq is None
+            and len(y) > 1
+        ):
+            most_common_diff = y.index.to_series().diff().dropna().mode()[0]
+            full_range = None
+            rejected: Any = None
+            for candidate in _candidate_frequencies(y.index, most_common_diff):
+                try:
+                    candidate_range = pd.date_range(
+                        start=y.index.min(), end=y.index.max(), freq=candidate
+                    )
+                except (ValueError, TypeError):
+                    continue
+                if y.index.isin(candidate_range).all():
+                    freq_to_set = candidate
+                    full_range = candidate_range
+                    break
+                if rejected is None:
+                    rejected = candidate
 
-            if freq is None and isinstance(y.index, (pd.DatetimeIndex, pd.PeriodIndex)):
-                # Try to infer
-                freq = pd.infer_freq(y.index)
-
-                if freq is None:
-                    # Manual inference
-                    time_diffs = y.index.to_series().diff().dropna()
-                    if len(time_diffs) > 0:
-                        most_common_diff = time_diffs.mode()[0]
-
-                        if most_common_diff == pd.Timedelta(days=1):
-                            freq = "D"
-                        elif most_common_diff == pd.Timedelta(hours=1):
-                            freq = "h"
-                        elif most_common_diff == pd.Timedelta(minutes=1):
-                            freq = "min"
-                        elif most_common_diff == pd.Timedelta(seconds=1):
-                            freq = "s"
-                        elif most_common_diff == pd.Timedelta(days=7):
-                            freq = "W"
-                        elif most_common_diff.days >= 28 and most_common_diff.days <= 31:
-                            freq = "MS"
-                        else:
-                            changes_made["frequency_warning"] = (
-                                f"Could not determine frequency from most common interval "
-                                f"({most_common_diff}). Reindexing skipped."
-                            )
-
-                # Create complete date range
-                if freq:
-                    full_range = pd.date_range(start=y.index.min(), end=y.index.max(), freq=freq)
-
-                    n_gaps = len(full_range) - len(y)
-
-                    y = y.reindex(full_range)
-                    if X is not None:
-                        X = X.reindex(full_range)
-
-                    changes_made["gaps_filled"] = n_gaps
-                    changes_made["frequency_set"] = True
-                    changes_made["frequency"] = freq
+            if full_range is not None:
+                # index is a subset of full_range, so this never drops a value
+                # and n_gaps is never negative.
+                n_gaps = int(len(full_range) - len(y))
+                y = y.reindex(full_range)
+                if X is not None:
+                    X = X.reindex(full_range)
+                changes_made["gaps_filled"] = n_gaps
+                changes_made["frequency_set"] = True
+                months = _anchored_months(freq_to_set)
+                if months is not None:
+                    changes_made["frequency"] = "M" if months == 1 else f"{months}M"
+                    changes_made["frequency_warning"] = (
+                        f"Monthly timestamps fall on day {y.index.min().day} of the month, "
+                        f"which pandas cannot express as a frequency; the index was aligned "
+                        f"to monthly periods ('{changes_made['frequency']}'). "
+                        f"Values were kept; {n_gaps} gap(s) filled."
+                    )
+                else:
+                    changes_made["frequency"] = getattr(freq_to_set, "freqstr", freq_to_set)
+            elif rejected is not None:
+                changes_made["frequency_warning"] = (
+                    f"Inferred frequency '{getattr(rejected, 'freqstr', rejected)}' "
+                    f"(most common interval {most_common_diff}) does not align with the "
+                    f"observed timestamps. Reindexing skipped; the series was left unchanged."
+                )
+            else:
+                changes_made["frequency_warning"] = (
+                    f"Could not determine frequency from most common interval "
+                    f"({most_common_diff}). Reindexing skipped."
+                )
 
         # 4. Fill missing values
-        if fill_missing and y.isna().values.any():
-            n_missing = int(y.isna().sum().sum())
+        if fill_missing and y.isna().any(axis=None):
+            n_missing = (
+                int(y.isna().sum().sum()) if isinstance(y, pd.DataFrame) else int(y.isna().sum())
+            )
             y = y.ffill().bfill()
             if X is not None:
                 X = X.ffill().bfill()
             changes_made["missing_filled"] = n_missing
 
-        # 5. Set frequency explicitly on index
-        if hasattr(y.index, "freq") and changes_made.get("frequency"):
-            y.index.freq = changes_made["frequency"]
+        # 5. Set frequency explicitly on index (reindex already did; ffill/bfill keep it)
+        if freq_to_set is not None and isinstance(y.index, pd.DatetimeIndex):
+            y.index.freq = freq_to_set
             if X is not None:
-                X.index.freq = changes_made["frequency"]
+                X.index.freq = freq_to_set
 
         # 6. Normalise a regular DatetimeIndex to PeriodIndex so seasonal
         # forecasters can predict on handle-loaded data (#531).
@@ -1941,6 +2233,7 @@ class Executor:
                 "rows": len(y),
                 "start_date": str(y.index.min()),
                 "end_date": str(y.index.max()),
+                "missing_values": _missing_values_report(y, X),
             },
             "validation": data_info.get("validation", {}),
             "config": data_info.get("config", {}),
