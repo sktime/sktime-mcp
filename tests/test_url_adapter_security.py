@@ -98,6 +98,10 @@ class _RedirectHandler(_QuietHandler):
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
             self.end_headers()
+        elif self.path == "/redirect-to-cgnat":
+            self.send_response(302)
+            self.send_header("Location", "http://100.100.100.200/latest/meta-data/")
+            self.end_headers()
         elif self.path == "/redirect-to-rebind":
             self.send_response(302)
             self.send_header("Location", f"http://rebind-hop2.invalid:{port}/data.csv")
@@ -328,6 +332,23 @@ class TestPrivateIpBlocking:
         with pytest.raises(ValueError, match="private/internal"):
             UrlAdapter._validate_url("http://10.0.0.1/data.csv", block_private_ips=True)
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://100.64.0.1/data.csv",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://224.0.0.1/data.csv",
+            "http://[ff02::1]/data.csv",
+            "http://0.0.0.0/data.csv",
+            "http://[::ffff:127.0.0.1]/data.csv",
+            "http://[::ffff:100.100.100.200]/data.csv",
+        ],
+    )
+    def test_cgnat_multicast_unspecified_and_mapped_blocked_when_opted_in(self, url):
+        """CGNAT (100.64/10), multicast, unspecified, and IPv4-mapped IPv6 must be blocked."""
+        with pytest.raises(ValueError, match="private/internal"):
+            UrlAdapter._validate_url(url, block_private_ips=True)
+
     def test_unresolvable_host_blocked_when_opted_in(self):
         with pytest.raises(ValueError, match="Could not resolve"):
             UrlAdapter._validate_url(
@@ -487,6 +508,15 @@ class TestConfigValidation:
         with pytest.raises(ValueError, match="url"):
             adapter.load()
 
+    def test_userinfo_password_not_leaked_on_invalid_url_error(self):
+        """Even if http.client rejects user:pass@host directly, password must not leak."""
+        secret = "s3cr3tPW"
+        adapter = UrlAdapter({"url": f"https://alice:{secret}@files.example.invalid/data.csv"})
+        with pytest.raises(ValueError) as excinfo:
+            adapter.load()
+        assert secret not in str(excinfo.value)
+        assert excinfo.value.__cause__ is None
+
     def test_config_keys_forwarded_to_file_adapter(self, local_csv_server):
         """csv_options and other keys should pass through to FileAdapter."""
         base_url, filename, _ = local_csv_server
@@ -595,6 +625,37 @@ class TestRedirectSecurity:
             with pytest.raises(ValueError, match="private/internal"):
                 await adapter.load_async()
         assert recorded == ["/redirect-to-metadata"]
+
+    def test_redirect_to_cgnat_metadata_blocked_sync(self, tracked_redirect_server):
+        """Public Hop 1 redirects to 100.100.100.200 (100.64/10); Hop 2 must be blocked."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-cgnat",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                adapter.load()
+        assert recorded == ["/redirect-to-cgnat"]
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_cgnat_metadata_blocked_async(self, tracked_redirect_server):
+        """Async public Hop 1 redirects to 100.100.100.200; Hop 2 must be blocked."""
+        base_url, _, recorded = tracked_redirect_server
+        port = int(urlparse(base_url).port)
+        with _route_public_hop_to_local_server("public-hop.invalid", port):
+            adapter = UrlAdapter(
+                {
+                    "url": f"http://public-hop.invalid:{port}/redirect-to-cgnat",
+                    "block_private_ips": True,
+                }
+            )
+            with pytest.raises(ValueError, match="private/internal"):
+                await adapter.load_async()
+        assert recorded == ["/redirect-to-cgnat"]
 
     def test_redirect_hop_dns_rebinding_blocked_sync(self, tracked_redirect_server):
         """Hop 1 redirects to a host that passes pre-flight DNS then rebinds to 127.0.0.1."""

@@ -32,14 +32,36 @@ _DEFAULT_MAX_REDIRECTS = 10
 
 
 def _check_ip_address(ip_obj_or_str: ipaddress.IPv4Address | ipaddress.IPv6Address | str) -> None:
-    """Raise ValueError if the IP address is private, reserved, loopback, or link-local."""
+    """Raise ValueError if the IP address is non-global, private, internal, or multicast."""
     ip = ipaddress.ip_address(ip_obj_or_str)
-    if ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_reserved
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_unspecified
+    ):
         raise ValueError(
             f"URL resolves to a private/internal address ({ip}). "
             "Requests to internal networks are blocked because "
             "'block_private_ips' is enabled."
         )
+
+
+def _format_load_error(url: str, exc: Exception) -> str:
+    """Build a credential-redacted error message for URL download/load failures."""
+    detail = redact_text(str(exc))
+    try:
+        password = urlparse(url).password
+    except ValueError:
+        password = None
+    if password:
+        detail = detail.replace(password, "***")
+    return f"Error downloading or loading data from URL {redact_url(url)}: {detail}"
 
 
 def _create_pinned_connection(
@@ -531,9 +553,9 @@ class UrlAdapter(DataSourceAdapter):
             return df
 
         except Exception as e:
-            raise ValueError(
-                f"Error downloading or loading data from URL {redact_url(url)}: {redact_text(str(e))}"
-            ) from e
+            password = parsed_url.password
+            cause = None if (password and password in str(e)) else e
+            raise ValueError(_format_load_error(url, e)) from cause
 
         finally:
             temp_dir.cleanup()
@@ -622,9 +644,9 @@ class UrlAdapter(DataSourceAdapter):
             return df
 
         except Exception as e:
-            raise ValueError(
-                f"Error downloading or loading data from URL {redact_url(url)}: {redact_text(str(e))}"
-            ) from e
+            password = parsed_url.password
+            cause = None if (password and password in str(e)) else e
+            raise ValueError(_format_load_error(url, e)) from cause
 
         finally:
             # Clean up the temporary directory
