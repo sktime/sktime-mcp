@@ -42,32 +42,207 @@ def _check_ip_address(ip_obj_or_str: ipaddress.IPv4Address | ipaddress.IPv6Addre
         )
 
 
-class SafeHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection that validates peer IP upon connection establishment."""
+def _create_pinned_connection(
+    address: tuple[str, int],
+    timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+    source_address: tuple[str, int] | None = None,
+) -> socket.socket:
+    """Resolve *address*, validate every IP, and connect without re-resolving."""
+    host, port = address
+    addr_infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not addr_infos:
+        raise ValueError(
+            f"Could not resolve hostname '{host}'; aborting because 'block_private_ips' is enabled."
+        )
+
+    for _af, _socktype, _proto, _canon, sa in addr_infos:
+        if not sa or not sa[0]:
+            raise ValueError(
+                f"Resolved address for '{host}' is unavailable; "
+                "aborting because 'block_private_ips' is enabled."
+            )
+        _check_ip_address(sa[0])
+
+    exceptions: list[OSError] = []
+    for af, socktype, proto, _canon, sa in addr_infos:
+        sock: socket.socket | None = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            peername = sock.getpeername()
+            if not peername or not peername[0]:
+                raise ValueError(
+                    "Peer IP address unavailable on socket; "
+                    "aborting because 'block_private_ips' is enabled."
+                )
+            _check_ip_address(peername[0])
+            exceptions.clear()
+            return sock
+        except OSError as exc:
+            exceptions.append(exc)
+            if sock is not None:
+                sock.close()
+        except Exception:
+            if sock is not None:
+                sock.close()
+            raise
+
+    try:
+        raise exceptions[0]
+    finally:
+        exceptions.clear()
+
+
+class _SafeConnectionMixin:
+    """Mixin for HTTP(S)Connection that pins and validates peers fail-closed."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _create_pinned_connection
 
     def connect(self) -> None:
         super().connect()
-        if self.sock:
-            peer_ip = self.sock.getpeername()[0]
+        if not self.sock:
+            raise ValueError(
+                "Connection socket unavailable for peer validation; "
+                "aborting because 'block_private_ips' is enabled."
+            )
+        try:
+            peername = self.sock.getpeername()
+        except OSError as e:
+            self.close()
+            raise ValueError(
+                "Peer IP address unavailable on socket; "
+                "aborting because 'block_private_ips' is enabled."
+            ) from e
+        if not peername or not peername[0]:
+            self.close()
+            raise ValueError(
+                "Peer IP address unavailable on socket; "
+                "aborting because 'block_private_ips' is enabled."
+            )
+        try:
+            _check_ip_address(peername[0])
+        except ValueError:
+            self.close()
+            raise
+
+
+class SafeHTTPConnection(_SafeConnectionMixin, http.client.HTTPConnection):
+    """HTTPConnection that validates and pins peer IP upon connection establishment."""
+
+
+class SafeHTTPSConnection(_SafeConnectionMixin, http.client.HTTPSConnection):
+    """HTTPSConnection that validates and pins peer IP upon connection establishment."""
+
+
+def _validate_transport_peer(transport: Any) -> None:
+    """Fail-closed validation of an asyncio transport's connected peer IP."""
+    if transport is None:
+        raise ValueError(
+            "Connection transport unavailable for peer validation; "
+            "aborting because 'block_private_ips' is enabled."
+        )
+    sock = transport.get_extra_info("socket")
+    if sock is not None:
+        try:
+            peername = sock.getpeername()
+        except OSError as e:
+            raise ValueError(
+                "Peer IP address unavailable on connection; "
+                "aborting because 'block_private_ips' is enabled."
+            ) from e
+    else:
+        peername = transport.get_extra_info("peername")
+
+    if not peername or not peername[0]:
+        raise ValueError(
+            "Peer IP address unavailable on connection; "
+            "aborting because 'block_private_ips' is enabled."
+        )
+    _check_ip_address(peername[0])
+
+
+def _build_safe_aiohttp_connector(aiohttp_module: Any) -> Any:
+    """Build an aiohttp TCPConnector that pins and validates IPs before sending requests."""
+
+    class _ValidatingResolver(aiohttp_module.abc.AbstractResolver):
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+
+        async def resolve(
+            self,
+            host: str,
+            port: int = 0,
+            family: socket.AddressFamily = socket.AF_INET,
+        ) -> list[Any]:
+            hosts = await self._wrapped.resolve(host, port, family=family)
+            if not hosts:
+                raise ValueError(
+                    f"Could not resolve hostname '{host}'; "
+                    "aborting because 'block_private_ips' is enabled."
+                )
+            for entry in hosts:
+                resolved_ip = entry.get("host") if isinstance(entry, dict) else None
+                if not resolved_ip:
+                    raise ValueError(
+                        f"Resolved address for '{host}' is unavailable; "
+                        "aborting because 'block_private_ips' is enabled."
+                    )
+                _check_ip_address(resolved_ip)
+            return hosts
+
+        async def close(self) -> None:
+            await self._wrapped.close()
+
+    class _SafeTCPConnector(aiohttp_module.TCPConnector):
+        def __init__(self, **kwargs: Any) -> None:
+            kwargs.setdefault("use_dns_cache", False)
+            kwargs.setdefault("force_close", True)
+            if not kwargs.get("resolver"):
+                kwargs["resolver"] = _ValidatingResolver(aiohttp_module.DefaultResolver())
+            super().__init__(**kwargs)
+
+        async def _resolve_host(self, host: str, port: int, traces: Any = None) -> list[Any]:
+            hosts = await super()._resolve_host(host, port, traces=traces)
+            if not hosts:
+                raise ValueError(
+                    f"Could not resolve hostname '{host}'; "
+                    "aborting because 'block_private_ips' is enabled."
+                )
+            for entry in hosts:
+                resolved_ip = entry.get("host") if isinstance(entry, dict) else None
+                if not resolved_ip:
+                    raise ValueError(
+                        f"Resolved address for '{host}' is unavailable; "
+                        "aborting because 'block_private_ips' is enabled."
+                    )
+                _check_ip_address(resolved_ip)
+            return hosts
+
+        async def _wrap_create_connection(self, *args: Any, **kwargs: Any) -> tuple[Any, Any]:
+            transp, proto = await super()._wrap_create_connection(*args, **kwargs)
             try:
-                _check_ip_address(peer_ip)
-            except ValueError:
-                self.close()
+                _validate_transport_peer(transp)
+            except Exception:
+                transp.close()
                 raise
+            return transp, proto
 
-
-class SafeHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPSConnection that validates peer IP upon connection establishment."""
-
-    def connect(self) -> None:
-        super().connect()
-        if self.sock:
-            peer_ip = self.sock.getpeername()[0]
+        async def connect(self, req: Any, traces: Any, timeout: Any) -> Any:
+            conn = await super().connect(req, traces, timeout)
             try:
-                _check_ip_address(peer_ip)
-            except ValueError:
-                self.close()
+                _validate_transport_peer(conn.transport)
+            except Exception:
+                conn.close()
                 raise
+            return conn
+
+    return _SafeTCPConnector()
 
 
 class SafeHTTPHandler(urllib.request.HTTPHandler):
@@ -175,10 +350,13 @@ class UrlAdapter(DataSourceAdapter):
       are legitimate.
     * When ``block_private_ips`` is enabled, the boundary is strictly enforced
       across the full connection lifecycle:
+
       - Every HTTP redirect hop is validated before following; redirects targeting
         private or internal IP addresses or disallowed schemes are rejected.
-      - The underlying socket peer IP is verified upon connection establishment,
-        pinning the connection against DNS-rebinding attacks.
+      - The resolver, connector, and underlying socket peer IP are validated and
+        pinned before any HTTP request is sent, failing closed if peer
+        validation is unavailable.
+
     * HTTP redirects can be controlled via ``allow_redirects`` (default True)
       and ``max_redirects`` (default 10).
     """
@@ -222,6 +400,12 @@ class UrlAdapter(DataSourceAdapter):
             except socket.gaierror as e:
                 raise ValueError(f"Could not resolve hostname '{hostname}': {e}") from e
 
+            if not addr_infos:
+                raise ValueError(
+                    f"Could not resolve hostname '{hostname}'; "
+                    "aborting because 'block_private_ips' is enabled."
+                )
+
             for _family, _type, _proto, _canon, sockaddr in addr_infos:
                 _check_ip_address(sockaddr[0])
 
@@ -256,18 +440,17 @@ class UrlAdapter(DataSourceAdapter):
             job_manager = get_job_manager()
 
             client_timeout = aiohttp.ClientTimeout(total=timeout)
+            connector = _build_safe_aiohttp_connector(aiohttp) if block_private else None
             current_url = url
             redirect_count = 0
 
-            async with aiohttp.ClientSession(timeout=client_timeout) as session:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                timeout=client_timeout,
+            ) as session:
                 while True:
                     self._validate_url(current_url, block_private_ips=block_private)
                     async with session.get(current_url, allow_redirects=False) as response:
-                        if block_private and response.connection and response.connection.transport:
-                            peername = response.connection.transport.get_extra_info("peername")
-                            if peername:
-                                _check_ip_address(peername[0])
-
                         if response.status in (301, 302, 303, 307, 308):
                             if not allow_redirects:
                                 raise ValueError(
@@ -289,11 +472,14 @@ class UrlAdapter(DataSourceAdapter):
 
                         if response.status != 200:
                             raise ValueError(
-                                f"Error downloading from URL {redact_url(current_url)}: HTTP {response.status}"
+                                f"Error downloading from URL {redact_url(current_url)}: "
+                                f"HTTP {response.status}"
                             )
 
                         final_name = Path(urlparse(current_url).path).name
-                        if final_name and (not Path(filename).suffix or filename == "downloaded_data"):
+                        if final_name and (
+                            not Path(filename).suffix or filename == "downloaded_data"
+                        ):
                             filename = final_name
                             temp_file_path = Path(temp_dir.name) / filename
 
