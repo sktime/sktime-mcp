@@ -138,7 +138,7 @@ class TestUrlRedaction:
         url = f"https://alice:{SECRET}@files.example.com/data.csv?token={TOKEN}"
         adapter = UrlAdapter({"type": "url", "url": url})
         with (
-            patch("urllib.request.urlretrieve", side_effect=OSError("boom")),
+            patch("urllib.request.OpenerDirector.open", side_effect=OSError("boom")),
             pytest.raises(ValueError) as excinfo,
         ):
             adapter.load()
@@ -264,7 +264,9 @@ class TestServerLogRedaction:
     async def test_adapter_failure_is_redacted_in_runtime_logs_and_response(self, caplog):
         caplog.set_level(logging.DEBUG)
         url = f"https://demo:{SECRET}@example.invalid/data.csv"
-        with patch("urllib.request.urlretrieve", side_effect=OSError(f"Cannot download {url}")):
+        with patch(
+            "urllib.request.OpenerDirector.open", side_effect=OSError(f"Cannot download {url}")
+        ):
             response = await _call_tool("load_data_source", {"config": {"type": "url", "url": url}})
         body = json.loads(response.content[0].text)
         assert body["success"] is False
