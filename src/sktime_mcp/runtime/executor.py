@@ -8,6 +8,7 @@ and running fit/predict operations.
 import asyncio
 import inspect
 import logging
+import threading
 import uuid
 from collections import deque
 from typing import Any
@@ -19,6 +20,34 @@ from sktime_mcp.runtime.handles import get_handle_manager
 from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
 
 logger = logging.getLogger(__name__)
+
+_LEGACY_CRAFT_LOCK = threading.RLock()
+
+
+def _craft_with_libraries(spec: str) -> Any:
+    """Resolve np/pd specs across sktime's current and legacy craft APIs."""
+    import numpy as np
+    import pandas as pd
+    import sktime.registry._craft as craft_module
+    from sktime.registry import craft
+
+    namespace = {"np": np, "numpy": np, "pd": pd, "pandas": pd}
+    if "namespace_plugin" in inspect.signature(craft).parameters:
+        return craft(spec, namespace_plugin=namespace)
+
+    # Older supported sktime versions build craft's namespace from this global.
+    # Serialize the temporary replacement and always restore it, even on errors.
+    with _LEGACY_CRAFT_LOCK:
+        original_all = craft_module.all_estimators
+
+        def with_libraries(*args, **kwargs):
+            return [*original_all(*args, **kwargs), *namespace.items()]
+
+        craft_module.all_estimators = with_libraries
+        try:
+            return craft(spec)
+        finally:
+            craft_module.all_estimators = original_all
 
 
 # Dynamically discover all available sktime demo datasets at import time.
@@ -349,32 +378,8 @@ class Executor:
         except ImportError:
             pass
 
-        import numpy as np
-        import pandas as pd
-        import sktime.registry._craft as _craft_module
-        from sktime.registry import craft
-
-        # Temporarily patch all_estimators to inject standard libraries into craft's registry.
-        # This allows users to pass callables like `numpy.exp` into estimators
-        # like CurveFitForecaster via the craft spec.
-        original_all = _craft_module.all_estimators
-
-        def mock_all_estimators(*args, **kwargs):
-            results = original_all(*args, **kwargs)
-            # results is a list of tuples: [(name, class), ...]
-            # We append numpy and pandas so they enter the register dict!
-            results.append(("np", np))
-            results.append(("numpy", np))
-            results.append(("pd", pd))
-            results.append(("pandas", pd))
-            return results
-
-        _craft_module.all_estimators = mock_all_estimators
         try:
-            try:
-                instance = craft(spec)
-            finally:
-                _craft_module.all_estimators = original_all
+            instance = _craft_with_libraries(spec)
 
             # Reject specs that don't produce an sktime object — e.g. "42",
             # "[1,2,3]", "None" otherwise got est_ handles that failed
