@@ -178,7 +178,10 @@ class TestSaveModelFileUri:
     def test_resolve_file_uri_to_local_path(self, tmp_path):
         target = tmp_path / "model_dir"
         assert resolve_model_path(f"file://{target}") == str(target)
-        assert resolve_model_path(f"file://localhost{target}") == str(target)
+        # proper URIs, as produced by Path.as_uri(): file:///C:/... on Windows
+        assert resolve_model_path(target.as_uri()) == str(target)
+        localhost_uri = target.as_uri().replace("file://", "file://localhost", 1)
+        assert resolve_model_path(localhost_uri) == str(target)
         assert resolve_model_path("file://~/model_dir") == str(Path("~/model_dir").expanduser())
 
     def test_other_schemes_still_pass_through(self):

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from sktime_mcp.runtime.handles import get_handle_manager
 
@@ -27,11 +28,13 @@ def resolve_model_path(path: str) -> str:
     """
     if path.startswith("file://"):
         parsed = urlparse(path)
-        local = unquote(parsed.path)
-        if parsed.netloc not in ("", "localhost"):
+        if parsed.netloc in ("", "localhost"):
+            # url2pathname turns "/C:/dir" into "C:\dir" on Windows
+            local = url2pathname(parsed.path)
+        else:
             # "file://~/model" or "file://relative/model": the first segment
             # parses as a host but is really the start of the path.
-            local = parsed.netloc + local
+            local = parsed.netloc + unquote(parsed.path)
         path = local
     elif path.startswith(_MLFLOW_URI_PREFIXES) or "://" in path:
         return path
