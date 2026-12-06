@@ -216,12 +216,14 @@ def test_aligned_frequency_with_gaps_still_applies():
     assert result["metadata"]["rows"] == 3
 
 
-def test_check_frequency_alignment_ignores_invalid_strings_and_integer_index():
+def test_check_frequency_alignment_rejects_invalid_strings_and_integer_index():
     """Invalid freq strings are PR #451's concern; non-datetime indexes are skipped."""
     from sktime_mcp.data.base import check_frequency_alignment
 
-    check_frequency_alignment(pd.DatetimeIndex(["2020-01-01"]), "not_a_freq")
-    check_frequency_alignment(pd.Index([1, 2, 3]), "D")
+    with pytest.raises(ValueError, match="Invalid frequency"):
+        check_frequency_alignment(pd.DatetimeIndex(["2020-01-01"]), "not_a_freq")
+    with pytest.raises(ValueError, match="integer index"):
+        check_frequency_alignment(pd.Index([1, 2, 3]), "D")
 
 
 # --- F-35: mixed-timezone timestamps -> UTC with a warning ---------------------

@@ -4,7 +4,6 @@ File adapter for CSV, Excel, and Parquet files.
 Supports loading data from local files with automatic format detection.
 """
 
-import contextlib
 import importlib
 from pathlib import Path
 from typing import Any
@@ -99,12 +98,11 @@ class FileAdapter(DataSourceAdapter):
 
         # Set frequency if specified
         freq = self.config.get("frequency")
-        if freq:
+        if freq is not None:
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
             check_frequency_alignment(df.index, freq)
-            with contextlib.suppress(Exception):
-                df = df.asfreq(freq)
+            df = df.asfreq(freq)
 
         self._data = df
 
@@ -199,6 +197,13 @@ class FileAdapter(DataSourceAdapter):
     # pandas engine per Excel extension: legacy .xls needs xlrd, not openpyxl (F-64)
     _EXCEL_ENGINES = {".xls": "xlrd"}
     _DEFAULT_EXCEL_ENGINE = "openpyxl"
+    _ENGINE_MODULES = {
+        "openpyxl": "openpyxl",
+        "xlrd": "xlrd",
+        "odf": "odf",
+        "pyxlsb": "pyxlsb",
+        "calamine": "python_calamine",
+    }
 
     def _load_excel(self, path: Path) -> pd.DataFrame:
         """Load Excel file."""
@@ -207,12 +212,18 @@ class FileAdapter(DataSourceAdapter):
         engine = excel_options.get("engine") or self._EXCEL_ENGINES.get(
             path.suffix.lower(), self._DEFAULT_EXCEL_ENGINE
         )
+        if not isinstance(engine, str) or engine not in self._ENGINE_MODULES:
+            raise ValueError(
+                f"Unsupported Excel engine {engine!r}. "
+                f"Choose one of {sorted(self._ENGINE_MODULES)}."
+            )
         try:
-            importlib.import_module(engine)
+            importlib.import_module(self._ENGINE_MODULES[engine])
         except ImportError as e:
+            package = {"odf": "odfpy", "calamine": "python-calamine"}.get(engine, engine)
             raise ImportError(
                 f"{engine} is required for {path.suffix or 'Excel'} files. "
-                f"Install with: pip install {engine}"
+                f"Install with: pip install {package}"
             ) from e
 
         # Set defaults

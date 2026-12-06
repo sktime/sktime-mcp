@@ -38,6 +38,7 @@ generic instantiation and ``call_method``. See :doc:`tool-reference` for what is
 
    developer/architecture
    developer/contributing
+   developer/data-input-audit
    api
 
 .. toctree::

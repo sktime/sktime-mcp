@@ -60,7 +60,7 @@ class PandasAdapter(DataSourceAdapter):
         # Set time index
         time_col = self.config.get("time_column")
 
-        if time_col:
+        if time_col is not None and time_col != "":
             # User specified time column
             if isinstance(time_col, list):
                 missing = [c for c in time_col if c not in df.columns]
@@ -68,7 +68,7 @@ class PandasAdapter(DataSourceAdapter):
                     raise ValueError(f"Time columns {missing} not found in data")
             elif time_col not in df.columns:
                 raise ValueError(f"Time column '{time_col}' not found in data")
-        elif not isinstance(df.index, (pd.DatetimeIndex, pd.RangeIndex, pd.Index)):
+        elif not isinstance(df.index, (pd.DatetimeIndex, pd.PeriodIndex, pd.MultiIndex)):
             # Try to detect time column
             time_col = self._detect_time_column(df)
 
@@ -81,12 +81,11 @@ class PandasAdapter(DataSourceAdapter):
 
         # Infer or set frequency
         freq = self.config.get("frequency")
-        if freq:
+        if freq is not None:
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
             check_frequency_alignment(df.index, freq)
-            with contextlib.suppress(Exception):
-                df = df.asfreq(freq)
+            df = df.asfreq(freq)
         elif isinstance(df.index, pd.DatetimeIndex) and df.index.freq is None:
             # Try to infer frequency (needs >= 3 points; short series just skip it)
             inferred_freq = _safe_infer_freq(df.index)
@@ -126,7 +125,7 @@ class PandasAdapter(DataSourceAdapter):
 
         for col in df.columns:
             # Check by name
-            if col.lower() in time_names:
+            if isinstance(col, str) and col.lower() in time_names:
                 return col
 
             # Check by type
@@ -139,6 +138,13 @@ class PandasAdapter(DataSourceAdapter):
         """Validate pandas DataFrame for time series forecasting."""
         errors = []
         warnings = []
+
+        if not data.columns.is_unique:
+            return False, {
+                "valid": False,
+                "errors": ["Duplicate column labels are ambiguous; use unique column names."],
+                "warnings": [],
+            }
 
         # Check for sktime-compatible index
         if not isinstance(

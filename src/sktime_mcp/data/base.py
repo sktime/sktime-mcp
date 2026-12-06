@@ -10,6 +10,49 @@ from typing import Any
 
 import pandas as pd
 
+from sktime_mcp.config import settings
+
+
+class FrequencyExpansionLimitError(ValueError):
+    """A requested grid exceeds the server's frequency-expansion budget."""
+
+
+def bounded_frequency_range(index: pd.DatetimeIndex, freq: Any) -> pd.DatetimeIndex:
+    """Generate a grid with a bounded ``periods`` argument, never an unbounded end.
+
+    Even two timestamps plus a nanosecond frequency can otherwise allocate
+    trillions of rows before alignment or input validation gets a chance to run.
+    The limit is operator-controlled, not a caller-supplied adapter option.
+    """
+    limit = settings.max_frequency_rows
+    if len(index) > limit:
+        raise FrequencyExpansionLimitError(
+            f"Frequency expansion exceeds the server limit of {limit} rows "
+            "(SKTIME_MCP_MAX_FREQUENCY_ROWS)."
+        )
+    if index.empty:
+        return index.copy()
+    start, end = index.min(), index.max()
+    periods = min(max(16, len(index)), limit + 1)
+    while True:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            grid = pd.date_range(start=start, periods=periods, freq=freq)
+        count = int(grid.searchsorted(end, side="right"))
+        if count > limit:
+            raise FrequencyExpansionLimitError(
+                f"Frequency {freq!r} exceeds the server limit of {limit} rows "
+                "(SKTIME_MCP_MAX_FREQUENCY_ROWS); use a coarser frequency."
+            )
+        if grid[-1] >= end:
+            return grid[:count]
+        if periods == limit + 1:
+            raise FrequencyExpansionLimitError(
+                f"Frequency {freq!r} exceeds the server limit of {limit} rows "
+                "(SKTIME_MCP_MAX_FREQUENCY_ROWS); use a coarser frequency."
+            )
+        periods = min(periods * 2, limit + 1)
+
 
 def coerce_time_index(
     df: pd.DataFrame, time_column: str | list[str] | None
@@ -119,17 +162,29 @@ def check_frequency_alignment(index: pd.Index, freq: str) -> None:
     all-NaN data. Callers check alignment first and only ``asfreq`` when every
     existing timestamp lies on the ``freq`` grid (gaps are still allowed).
 
-    An unparseable ``freq`` string is not judged here — ``asfreq`` reports it.
-    Non-datetime indexes are left to the caller too.
+    Invalid/non-positive frequencies and ambiguous non-temporal indexes are
+    rejected before reindexing. Generated grids obey the server row budget.
     """
-    if not isinstance(index, pd.DatetimeIndex) or len(index) == 0:
-        return
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            expected = pd.date_range(start=index.min(), end=index.max(), freq=freq)
-    except (ValueError, TypeError):
+        offset = pd.tseries.frequencies.to_offset(freq)
+        if offset is None or offset.n <= 0:
+            raise ValueError("frequency must be positive")
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Invalid frequency {freq!r}: use a positive pandas offset alias."
+        ) from exc
+    if isinstance(index, pd.PeriodIndex):
+        if offset != index.freq:
+            raise ValueError(
+                f"Frequency {freq!r} does not match PeriodIndex frequency {index.freq}."
+            )
         return
+    if not isinstance(index, pd.DatetimeIndex):
+        raise ValueError(
+            "An explicit frequency requires a DatetimeIndex or matching PeriodIndex; "
+            "omit frequency for an integer index."
+        )
+    expected = bounded_frequency_range(index, offset)
     misaligned = index[~index.isin(expected)]
     if len(misaligned) == 0:
         return
@@ -226,9 +281,22 @@ class DataSourceAdapter(ABC):
         # Get target column from config
         target_col = self.config.get("target_column")
         exog_cols = self.config.get("exog_columns", [])
+        if exog_cols is None:
+            exog_cols = []
         if isinstance(exog_cols, str):
             # A bare string would otherwise be iterated per character (#556 / F-37)
             exog_cols = [exog_cols]
+
+        if not isinstance(exog_cols, (list, tuple)):
+            raise ValueError("exog_columns must be a column name or a list of column names.")
+        selected_target = target_col if target_col is not None else data.columns[0]
+        if selected_target in exog_cols:
+            raise ValueError(
+                f"Target column {selected_target!r} cannot also be in exog_columns; "
+                "this would leak the prediction target into the model inputs."
+            )
+        if len(exog_cols) != len(set(exog_cols)):
+            raise ValueError("exog_columns must not contain duplicate column names.")
 
         if target_col is not None and target_col not in data.columns:
             available_columns = ", ".join(repr(col) for col in data.columns)
