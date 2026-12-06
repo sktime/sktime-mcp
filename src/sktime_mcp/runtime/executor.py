@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 from pandas.tseries.frequencies import to_offset as _to_offset
 
+from sktime_mcp.data.base import FrequencyExpansionLimitError, bounded_frequency_range
 from sktime_mcp.redaction import RedactingFilter
 from sktime_mcp.registry.interface import get_registry
 from sktime_mcp.runtime.handles import get_handle_manager
@@ -2154,11 +2155,13 @@ class Executor:
             most_common_diff = y.index.to_series().diff().dropna().mode()[0]
             full_range = None
             rejected: Any = None
+            expansion_warning = None
             for candidate in _candidate_frequencies(y.index, most_common_diff):
                 try:
-                    candidate_range = pd.date_range(
-                        start=y.index.min(), end=y.index.max(), freq=candidate
-                    )
+                    candidate_range = bounded_frequency_range(y.index, candidate)
+                except FrequencyExpansionLimitError as exc:
+                    expansion_warning = str(exc)
+                    continue
                 except (ValueError, TypeError):
                     continue
                 if y.index.isin(candidate_range).all():
@@ -2199,6 +2202,8 @@ class Executor:
                     f"Could not determine frequency from most common interval "
                     f"({most_common_diff}). Reindexing skipped."
                 )
+            if expansion_warning and full_range is None:
+                changes_made["frequency_warning"] += f" {expansion_warning}"
 
         # 4. Fill missing values
         if fill_missing and y.isna().any(axis=None):
