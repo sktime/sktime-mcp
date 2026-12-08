@@ -8,6 +8,9 @@ returning the result as a saved file or a base64-encoded image string.
 import base64
 import io
 import logging
+import math
+from collections.abc import Sequence
+from numbers import Real
 from typing import Any
 
 import pandas as pd
@@ -89,6 +92,37 @@ def _reconcile_labels(
     if len(labels) < n_series:
         return labels + [f"Series {i}" for i in range(len(labels), n_series)]
     return labels[:n_series]
+
+
+def _validate_figsize(
+    figsize: Any,
+) -> tuple[tuple[int | float, int | float], str | None]:
+    """Validate and normalize *figsize* to a ``(width, height)`` pair."""
+    if figsize is None:
+        return _DEFAULT_FIGSIZE, None
+    if isinstance(figsize, (str, bytes, bytearray)) or not isinstance(figsize, Sequence):
+        return (
+            _DEFAULT_FIGSIZE,
+            f"figsize must be a [width, height] sequence of two positive numbers, got {figsize!r}.",
+        )
+    if len(figsize) != 2:
+        return (
+            _DEFAULT_FIGSIZE,
+            f"figsize must contain exactly two values [width, height], got {len(figsize)} ({figsize!r}).",
+        )
+    width, height = figsize
+    for label, value in (("width", width), ("height", height)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, Real)
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            return (
+                _DEFAULT_FIGSIZE,
+                f"figsize {label} must be a positive finite number, got {value!r}.",
+            )
+    return (width, height), None
 
 
 def plot_series_tool(
@@ -174,6 +208,13 @@ def plot_series_tool(
             "error": f"dpi must be a positive integer, got {dpi}.",
         }
 
+    effective_figsize, figsize_error = _validate_figsize(figsize)
+    if figsize_error is not None:
+        return {
+            "success": False,
+            "error": figsize_error,
+        }
+
     executor = get_executor()
 
     # --- resolve data handles -----------------------------------------------
@@ -198,11 +239,12 @@ def plot_series_tool(
         }
 
     # --- prepare plotting args ---------------------------------------------
+    fig = None
+    before_figs = set(plt.get_fignums())
     try:
         series_to_plot = _coerce_indices(series_to_plot)
         labels = _reconcile_labels(labels, len(series_to_plot))
 
-        effective_figsize = tuple(figsize) if figsize else _DEFAULT_FIGSIZE
         effective_dpi = dpi if dpi else _DEFAULT_DPI
 
         # Build kwargs for plot_series
@@ -246,7 +288,6 @@ def plot_series_tool(
             buf.seek(0)
             result["image_base64"] = base64.b64encode(buf.read()).decode("utf-8")
 
-        plt.close(fig)
         return result
 
     except Exception as e:
@@ -256,3 +297,8 @@ def plot_series_tool(
             "error": str(e),
             "error_type": type(e).__name__,
         }
+    finally:
+        if fig is not None:
+            plt.close(fig)
+        for fig_num in set(plt.get_fignums()) - before_figs:
+            plt.close(fig_num)
