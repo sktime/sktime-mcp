@@ -277,6 +277,14 @@ Supported `config.type` values:
 }
 ```
 
+The load result describes the target and exogenous data stored in the returned
+handle after any index normalization. The metadata includes `target_scitype`
+(`Series`, `Panel`, `Hierarchical`, or `Unknown`), `target_variates`,
+`n_target_columns`, `has_exog`, `exog_variates`, and `n_exog_columns`.
+`index_type` describes the time axis. For a panel or hierarchical index, it
+describes the last level. Background loads return the same metadata in the
+completed job result.
+
 ### `inspect_data`
 
 Rich metadata for a loaded handle: mtype, scitype, shape, column names, dtypes,

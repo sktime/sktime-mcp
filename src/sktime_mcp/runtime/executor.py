@@ -13,7 +13,7 @@ import threading
 import uuid
 from collections import deque
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from pandas.tseries.frequencies import to_offset as _to_offset
@@ -22,6 +22,9 @@ from sktime_mcp.redaction import RedactingFilter
 from sktime_mcp.registry.interface import get_registry
 from sktime_mcp.runtime.handles import get_handle_manager
 from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
+
+if TYPE_CHECKING:
+    from sktime_mcp.data.base import DataSourceAdapter
 
 logger = logging.getLogger(__name__)
 logger.addFilter(RedactingFilter())
@@ -335,6 +338,55 @@ def _column_names(X: Any) -> list[str]:
         return [str(c) for c in X.columns]
     name = getattr(X, "name", None)
     return [str(name)] if name is not None else []
+
+
+def _time_index_type(index: pd.Index) -> str:
+    """Describe the time axis, including the time level of a panel index."""
+    if isinstance(index, pd.MultiIndex):
+        index = index.get_level_values(-1)
+    if isinstance(index, pd.DatetimeIndex):
+        return "datetime"
+    if isinstance(index, pd.PeriodIndex):
+        return "period"
+    if isinstance(index, pd.RangeIndex):
+        return "range"
+    if pd.api.types.is_integer_dtype(index.dtype):
+        return "integer"
+    return type(index).__name__.lower()
+
+
+def _data_shape_metadata(y: pd.Series | pd.DataFrame, X: pd.DataFrame | None) -> dict[str, Any]:
+    """Describe the targets and exogenous columns stored in a data handle."""
+    from sktime.datatypes import check_is_scitype
+
+    # sktime's panel and hierarchical pandas mtypes use DataFrames.
+    target = y.to_frame() if isinstance(y, pd.Series) and isinstance(y.index, pd.MultiIndex) else y
+    _, _, info = check_is_scitype(
+        target, scitype=["Series", "Panel", "Hierarchical"], return_metadata=["scitype"]
+    )
+    target_columns = _column_names(y)
+    if isinstance(y, pd.Series) and not target_columns:
+        target_columns = ["target"]
+    exog_columns = _column_names(X)
+    n_target_columns = len(target_columns)
+    n_exog_columns = len(exog_columns)
+    return {
+        "columns": target_columns,
+        "exog_columns": exog_columns,
+        "target_scitype": (info or {}).get("scitype", "Unknown"),
+        "target_variates": "multivariate" if n_target_columns > 1 else "univariate",
+        "n_target_columns": n_target_columns,
+        "has_exog": n_exog_columns > 0,
+        "exog_variates": (
+            "none"
+            if n_exog_columns == 0
+            else "univariate"
+            if n_exog_columns == 1
+            else "multivariate"
+        ),
+        "n_exog_columns": n_exog_columns,
+        "index_type": _time_index_type(y.index),
+    }
 
 
 def _index_to_str(index: pd.Index) -> pd.Index:
@@ -1853,6 +1905,57 @@ class Executor:
                     _DATASET_KINDS[name] = "unavailable"
         return {name: _DATASET_KINDS[name] for name in _get_demo_datasets()}
 
+    def _store_loaded_data(
+        self,
+        adapter: "DataSourceAdapter",
+        data: pd.DataFrame,
+        config: dict[str, Any],
+        validation_report: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Store normalized data and return metadata for the handle the caller receives."""
+        y, X = adapter.to_sktime_format(data)
+        metadata = adapter.get_metadata().copy()
+        validation_report = _merge_adapter_validation_warnings(validation_report, metadata)
+        metadata["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
+
+        data_handle = f"data_{uuid.uuid4().hex[:8]}"
+        stored = {
+            "y": y,
+            "X": X,
+            "metadata": metadata,
+            "validation": validation_report,
+            "config": config,
+        }
+        self._register_data_handle(data_handle, stored)
+
+        formatting = None
+        if self._auto_format_enabled:
+            try:
+                result = self.format_data_handle(data_handle, release_original=True)
+            except Exception as e:
+                logger.warning(f"Auto-formatting failed: {e}")
+            else:
+                if result["success"]:
+                    formatting = {
+                        "formatted": True,
+                        "changes_made": result["changes_made"],
+                    }
+                    data_handle = result["data_handle"]
+                    stored = self._data_handles[data_handle]
+
+        if formatting is None:
+            stored["y"] = _to_period_index_if_possible(y)
+            stored["X"] = _to_period_index_if_possible(X)
+
+        stored["metadata"].update(_data_shape_metadata(stored["y"], stored["X"]))
+        return {
+            "success": True,
+            "data_handle": data_handle,
+            "metadata": stored["metadata"],
+            "validation": validation_report,
+            **(formatting or {}),
+        }
+
     def load_data_source(self, config: dict[str, Any]) -> dict[str, Any]:
         """
         Load data from any source (pandas, SQL, file, etc.).
@@ -1889,71 +1992,7 @@ class Executor:
                     "validation": validation_report,
                 }
 
-            # Convert to sktime format
-            y, X = adapter.to_sktime_format(data)
-
-            # Update metadata to reflect the target and used columns
-            metadata = adapter.get_metadata().copy()
-            validation_report = _merge_adapter_validation_warnings(validation_report, metadata)
-            metadata["columns"] = [y.name if hasattr(y, "name") and y.name else "target"]
-            if X is not None:
-                metadata["exog_columns"] = list(X.columns)
-            # Inject column dtypes so LLMs can distinguish time index vs target
-            metadata["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
-            # Generate handle
-            data_handle = f"data_{uuid.uuid4().hex[:8]}"
-
-            # Store (enforces max_data_handles limit)
-            self._register_data_handle(
-                data_handle,
-                {
-                    "y": y,
-                    "X": X,
-                    "metadata": metadata,
-                    "validation": validation_report,
-                    "config": config,
-                },
-            )
-
-            # Apply auto-formatting if enabled
-            if getattr(self, "_auto_format_enabled", True):
-                try:
-                    format_result = self.format_data_handle(
-                        data_handle,
-                        auto_infer_freq=True,
-                        fill_missing=True,
-                        remove_duplicates=True,
-                        release_original=True,
-                    )
-                    if format_result["success"]:
-                        return {
-                            "success": True,
-                            "data_handle": format_result["data_handle"],
-                            "metadata": format_result["metadata"],
-                            "validation": validation_report,
-                            "formatted": True,
-                            "changes_made": format_result["changes_made"],
-                        }
-                except Exception as e:
-                    logger.warning(f"Auto-formatting failed: {e}")
-                    # Continue with unformatted data if formatting fails
-
-            # Auto-format disabled or failed: still normalise the stored handle to
-            # a PeriodIndex where possible so seasonal forecasters work (#531).
-            stored = self._data_handles.get(data_handle)
-            if stored is not None:
-                stored["y"] = _to_period_index_if_possible(stored["y"])
-                if stored.get("X") is not None:
-                    stored["X"] = _to_period_index_if_possible(stored["X"])
-
-            _final_meta = adapter.get_metadata().copy()
-            _final_meta["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
-            return {
-                "success": True,
-                "data_handle": data_handle,
-                "metadata": _final_meta,
-                "validation": validation_report,
-            }
+            return self._store_loaded_data(adapter, data, config, validation_report)
 
         except Exception as e:
             logger.exception("Error loading data source")
@@ -2029,50 +2068,7 @@ class Executor:
             )
             await asyncio.sleep(0.01)
 
-            y, X = adapter.to_sktime_format(data)
-
-            metadata = adapter.get_metadata().copy()
-            validation_report = _merge_adapter_validation_warnings(validation_report, metadata)
-            metadata["columns"] = [y.name if hasattr(y, "name") and y.name else "target"]
-            if X is not None:
-                metadata["exog_columns"] = list(X.columns)
-            # Inject column dtypes so LLMs can distinguish time index vs target
-            metadata["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
-            data_handle = f"data_{uuid.uuid4().hex[:8]}"
-
-            self._register_data_handle(
-                data_handle,
-                {
-                    "y": y,
-                    "X": X,
-                    "metadata": metadata,
-                    "validation": validation_report,
-                    "config": config,
-                },
-            )
-
-            # auto-format if enabled
-            if getattr(self, "_auto_format_enabled", True):
-                try:
-                    format_result = self.format_data_handle(
-                        data_handle,
-                        auto_infer_freq=True,
-                        fill_missing=True,
-                        remove_duplicates=True,
-                        release_original=True,
-                    )
-                    if format_result["success"]:
-                        data_handle = format_result["data_handle"]
-                        metadata = format_result["metadata"]
-                except Exception as e:
-                    logger.warning(f"Auto-formatting failed: {e}")
-
-            result = {
-                "success": True,
-                "data_handle": data_handle,
-                "metadata": metadata,
-                "validation": validation_report,
-            }
+            result = self._store_loaded_data(adapter, data, config, validation_report)
 
             # mark completed with the data_handle in the result
             self._job_manager.update_job(
@@ -2244,6 +2240,8 @@ class Executor:
             "config": data_info.get("config", {}),
             "original_handle": data_handle,
         }
+        if "target_scitype" in new_data["metadata"]:
+            new_data["metadata"].update(_data_shape_metadata(y, X))
         self._register_data_handle(new_handle, new_data)
 
         if release_original and data_handle in self._data_handles:
