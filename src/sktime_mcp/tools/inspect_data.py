@@ -65,7 +65,12 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
     try:
         from sktime.datatypes import check_is_scitype, get_cutoff
 
-        valid, _, metadata = check_is_scitype(
+        # The source loader returns a Series for a single target, while sktime
+        # expects a DataFrame for pandas panel and hierarchical mtypes.
+        if isinstance(y, pd.Series) and isinstance(y.index, pd.MultiIndex):
+            y = y.to_frame(name="target" if y.name is None else y.name)
+
+        _, _, metadata = check_is_scitype(
             y, scitype=["Series", "Panel", "Hierarchical"], return_metadata=True
         )
 

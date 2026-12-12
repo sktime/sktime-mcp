@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from sktime_mcp.runtime.executor import Executor
 from sktime_mcp.tools.inspect_data import inspect_data_tool
@@ -70,6 +71,51 @@ class TestInspectData:
 
         assert result["shape"][0] == 60
         assert result["n_missing"] == 0
+
+    @pytest.mark.parametrize(
+        ("instance_columns", "scitype", "mtype"),
+        [
+            ({"item": ["a", "a", "b", "b"]}, "Panel", "pd-multiindex"),
+            (
+                {"region": ["north", "north", "south", "south"], "item": ["a", "a", "b", "b"]},
+                "Hierarchical",
+                "pd_multiindex_hier",
+            ),
+        ],
+    )
+    def test_inspect_multiindex_target(self, monkeypatch, instance_columns, scitype, mtype):
+        import sktime_mcp.tools.inspect_data as mod
+
+        executor = Executor()
+        index_names = [*instance_columns, "time"]
+        loaded = executor.load_data_source(
+            {
+                "type": "pandas",
+                "data": {
+                    **instance_columns,
+                    "time": [1, 2, 1, 2],
+                    "sales": [3, 4, 8, 9],
+                    "promo": [0, 1, 0, 1],
+                },
+                "time_column": index_names,
+                "target_column": "sales",
+                "exog_columns": ["promo"],
+            }
+        )
+        assert loaded["success"], loaded
+        handle = loaded["data_handle"]
+        monkeypatch.setattr(mod, "get_executor", lambda: executor)
+
+        result = inspect_data_tool(handle)
+
+        assert result["success"], result
+        assert result["scitype"] == scitype
+        assert result["mtype"] == mtype
+        assert result["shape"] == [4, 1]
+        assert result["columns"] == ["sales", "X:promo"]
+        assert result["index_names"] == index_names
+        assert result["cutoff"] == "2"
+        assert isinstance(executor._data_handles[handle]["y"], pd.Series)
 
     def test_inspect_unknown_handle(self):
         result = inspect_data_tool("data_nonexistent")
