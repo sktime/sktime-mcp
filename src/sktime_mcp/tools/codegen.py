@@ -124,6 +124,27 @@ predictions = {var_name}.predict(X)  # predicted {verb} per instance
 print(predictions)
 """
 
+    if obj_type == "detector":
+        ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
+        module, func = _loader_for(ds, demo_datasets)
+        series = "signal" if var_name != "signal" else "series"
+        loader = func if var_name != func else "load_signal"
+        alias = "" if loader == func else f" as {loader}"
+        builtins = "_builtins" if var_name != "_builtins" else "_py_builtins"
+        return f"""
+
+# Example usage (detector):
+import builtins as {builtins}
+from {module} import {func}{alias}
+{series} = {loader}()
+if {builtins}.isinstance({series}, {builtins}.tuple):
+    {series} = {series}[0]  # Segmentation loaders also return the period and change points.
+
+{var_name}.fit({series})
+predictions = {var_name}.predict({series})
+{builtins}.print(predictions)
+"""
+
     if obj_type == "transformer":
         ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
         module, func = _loader_for(ds, demo_datasets)
