@@ -26,6 +26,7 @@ class HandleInfo:
     created_at: datetime
     fitted: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
+    training_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

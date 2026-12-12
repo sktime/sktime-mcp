@@ -12,6 +12,7 @@ import logging
 import threading
 import uuid
 from collections import deque
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
@@ -1069,6 +1070,23 @@ class Executor:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def _run_training(
+        self, handle_id: str, operation: Callable[..., dict[str, Any]], *args: Any
+    ) -> dict[str, Any]:
+        """Keep a failed update or refit from rolling back another worker's fit."""
+        try:
+            lock = self._handle_manager.get_info(handle_id).training_lock
+        except KeyError:
+            return {"success": False, "error": self._handle_manager.describe_missing(handle_id)}
+
+        # Waiting for a background fit here would block the server's event loop.
+        if not lock.acquire(blocking=False):
+            return {"success": False, "error": "Training already in progress for this handle"}
+        try:
+            return operation(handle_id, *args)
+        finally:
+            lock.release()
+
     def fit(
         self,
         handle_id: str,
@@ -1077,6 +1095,9 @@ class Executor:
         fh: Any | None = None,
     ) -> dict[str, Any]:
         """Fit an estimator."""
+        return self._run_training(handle_id, self._fit, y, X, fh)
+
+    def _fit(self, handle_id: str, y: Any, X: Any | None, fh: Any | None) -> dict[str, Any]:
         try:
             handle_info = self._handle_manager.get_info(handle_id)
             instance = handle_info.instance
@@ -1518,6 +1539,13 @@ class Executor:
         kwargs: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Dynamically call a method on the underlying estimator."""
+        if method_name in ("fit", "update"):
+            return self._run_training(handle_id, self._call_method, method_name, kwargs)
+        return self._call_method(handle_id, method_name, kwargs)
+
+    def _call_method(
+        self, handle_id: str, method_name: str, kwargs: dict[str, Any] | None
+    ) -> dict[str, Any]:
         try:
             instance = self._handle_manager.get_instance(handle_id)
         except KeyError:
@@ -1627,6 +1655,11 @@ class Executor:
         update_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Update a fitted estimator with new data."""
+        return self._run_training(handle_id, self._update, y, X, update_params)
+
+    def _update(
+        self, handle_id: str, y: Any, X: Any | None, update_params: dict[str, Any] | None
+    ) -> dict[str, Any]:
         try:
             instance = self._handle_manager.get_instance(handle_id)
         except KeyError:

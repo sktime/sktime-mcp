@@ -6,6 +6,9 @@ mid-update broken state — predict then failed with "has not been fitted
 yet" while the handle manager still reported fitted=True.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import pandas as pd
 import pytest
 from sktime.forecasting.naive import NaiveForecaster
@@ -99,3 +102,36 @@ def test_failed_native_training_restores_predictions(method):
         assert list(forecast["predictions"].values()) == [3.0]
     finally:
         executor._handle_manager.release_handle(handle)
+
+
+def test_native_training_cannot_overwrite_background_fit(fitted_handle, monkeypatch):
+    executor = get_executor()
+    started, resume = Event(), Event()
+    original_fit = NaiveForecaster.fit
+
+    def paused_fit(self, y, *args, **kwargs):
+        if y is not None:
+            started.set()
+            assert resume.wait(timeout=10)
+        return original_fit(self, y, *args, **kwargs)
+
+    monkeypatch.setattr(NaiveForecaster, "fit", paused_fit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # fit_async runs this same call in its worker.
+        worker = pool.submit(executor.fit, fitted_handle, pd.Series([2.0, 7.0]))
+        try:
+            assert started.wait(timeout=10)
+            for result in (
+                executor.call_method(fitted_handle, "fit", {"y": None}),
+                executor.call_method(fitted_handle, "update", {"y": None}),
+                executor.fit(fitted_handle, y=None),
+                executor.update(fitted_handle, y=None),
+            ):
+                assert not result["success"]
+                assert "already in progress" in result["error"]
+        finally:
+            resume.set()
+        assert worker.result()["success"]
+
+    forecast = executor.predict(fitted_handle, fh=[1])
+    assert list(forecast["predictions"].values()) == [7.0]
