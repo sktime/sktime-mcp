@@ -68,6 +68,22 @@ class TestScitypeExampleRuns:
     def test_splitter_example_runs(self):
         self._export_and_exec("SlidingWindowSplitter(window_length=24, step_length=12)")
 
+    @pytest.mark.parametrize(
+        "dataset", [None, "gun_point_segmentation", "electric_devices_segmentation"]
+    )
+    def test_detector_example_runs(self, dataset):
+        h = _handle("BinarySegmentation(threshold=1.0)")
+        try:
+            res = export_code_tool(h, include_fit_example=True, dataset=dataset)
+            assert res["success"], res
+            if dataset:
+                assert f"load_{dataset}()" in res["code"]
+            namespace = {}
+            exec(res["code"], namespace)
+            assert "ilocs" in namespace["predictions"].columns
+        finally:
+            _release(h)
+
     def test_classifier_example_runs(self):
         self._export_and_exec("KNeighborsTimeSeriesClassifier()")
 
