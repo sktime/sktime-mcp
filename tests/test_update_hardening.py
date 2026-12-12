@@ -79,3 +79,23 @@ def test_successful_update_still_works(fitted_handle):
 
     predict_res = executor.predict(fitted_handle, fh=[1])
     assert predict_res["success"]
+
+
+@pytest.mark.parametrize("method", ["fit", "update"])
+def test_failed_native_training_restores_predictions(method):
+    """A failed refit or update must leave the original forecast available."""
+    executor = get_executor()
+    handle = executor._handle_manager.create_handle(
+        "_RejectingForecaster", _RejectingForecaster(), {}
+    )
+    try:
+        y = pd.Series([1.0, 2.0, 3.0])
+        assert executor.fit(handle, y=y)["success"]
+        new_y = None if method == "fit" else pd.Series([4.0], index=[3])
+        result = executor.call_method(handle, method, {"y": new_y})
+        assert not result["success"]
+        forecast = executor.predict(handle, fh=[1])
+        assert forecast["success"], forecast
+        assert list(forecast["predictions"].values()) == [3.0]
+    finally:
+        executor._handle_manager.release_handle(handle)

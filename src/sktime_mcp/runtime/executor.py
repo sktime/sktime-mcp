@@ -1579,7 +1579,23 @@ class Executor:
                     else:
                         return {"success": False, "error": f"Unknown data handle: {v}"}
 
-            result = method(**kwargs)
+            if method_name in ("fit", "update"):
+                # Native training mutates the estimator just like the fit and update tools.
+                # Keep the last working model if a refit or update fails partway through.
+                import copy
+
+                snapshot = (
+                    copy.deepcopy(instance) if self._handle_manager.is_fitted(handle_id) else None
+                )
+                try:
+                    result = method(**kwargs)
+                except Exception:
+                    if snapshot is not None:
+                        self._handle_manager.replace_instance(handle_id, snapshot)
+                    raise
+                self._handle_manager.mark_fitted(handle_id)
+            else:
+                result = method(**kwargs)
 
             # Materialize generators (e.g. splitter.split) so the caller gets
             # the actual values instead of a useless repr string
