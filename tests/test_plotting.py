@@ -218,6 +218,7 @@ class TestPlotSeriesTool:
             "84",
             [float("nan"), 4],
             [4, float("inf")],
+            [10**400, 4],
         ],
     )
     def test_invalid_figsize_rejected_without_leaking_figures(self, bad_figsize):

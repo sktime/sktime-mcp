@@ -112,12 +112,16 @@ def _validate_figsize(
         )
     width, height = figsize
     for label, value in (("width", width), ("height", height)):
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Real)
-            or not math.isfinite(value)
-            or value <= 0
-        ):
+        try:
+            is_valid = (
+                not isinstance(value, bool)
+                and isinstance(value, Real)
+                and math.isfinite(value)
+                and value > 0
+            )
+        except OverflowError:
+            is_valid = False
+        if not is_valid:
             return (
                 _DEFAULT_FIGSIZE,
                 f"figsize {label} must be a positive finite number, got {value!r}.",
