@@ -296,7 +296,7 @@ Split a series into temporal train/test handles. Provide **exactly one** of
 | :--- | :--- | :---: | :--- |
 | `data_handle` | string | ✅ | Handle to split. |
 | `test_size` | number | — | Hold-out fraction, exclusive range `(0.0, 1.0)`. The test count is rounded up, as in sktime, and must leave at least one training observation. Mutually exclusive with `fh`. |
-| `fh` | int or list | — | Integer: hold out that many final steps. List: holds out `max(fh)` steps — `fh=[1,5,10]` reserves 10. Mutually exclusive with `test_size`. |
+| `fh` | int or list | — | Integer `k`: holds out steps `1..k`. List of ints: holds out those specific relative horizon steps after the cutoff (e.g. `fh=[1,5,10]` selects steps `+1`, `+5`, `+10`, matching sktime). Mutually exclusive with `test_size`. |
 
 Returns `train_handle` and `test_handle`.
 

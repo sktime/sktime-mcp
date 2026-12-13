@@ -912,8 +912,9 @@ def get_tools() -> list[Tool]:
                 "Split a time series data handle into temporal train and test sets, "
                 "registering both halves as new data handles. Provide exactly one of "
                 "test_size (fraction in (0, 1)) or fh (forecast horizon). fh may be an "
-                "integer (hold out that many final steps) or a list of relative horizon "
-                "indices (hold out max(fh) final steps). Returns train_handle, "
+                "integer (hold out steps 1..fh) or a list of relative horizon steps "
+                "(hold out those steps after the cutoff, matching sktime's "
+                "temporal_train_test_split). Returns train_handle, "
                 "test_handle, cutoff timestamp, train_size, and n_test."
             ),
             inputSchema={
@@ -933,10 +934,10 @@ def get_tools() -> list[Tool]:
                     },
                     "fh": {
                         "description": (
-                            "Forecast horizon for the test window. Integer: hold out that "
-                            "many final time steps. List of ints: hold out max(fh) final "
-                            "steps (e.g. fh=[1,5,10] reserves 10 steps). "
-                            "Mutually exclusive with test_size."
+                            "Forecast horizon for the test window. Integer k: hold out the "
+                            "final k steps (1..k). List of ints: hold out those specific "
+                            "relative horizon steps after the cutoff (e.g. fh=[1,5,10] "
+                            "selects steps +1, +5, +10). Mutually exclusive with test_size."
                         ),
                         "type": ["integer", "array"],
                         "items": {"type": "integer"},
