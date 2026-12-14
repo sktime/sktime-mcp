@@ -71,6 +71,26 @@ class TestScitypeExampleRuns:
     def test_classifier_example_runs(self):
         self._export_and_exec("KNeighborsTimeSeriesClassifier()")
 
+    @pytest.mark.parametrize(
+        ("spec", "has_example"),
+        [
+            ("MeanAbsoluteScaledError()", True),
+            ("TimeSeriesKMeans()", True),
+            ("SeasonalityACF()", False),
+            ("ScipyDist()", False),
+        ],
+    )
+    def test_non_forecaster_example_or_warning(self, spec, has_example):
+        h = _handle(spec)
+        try:
+            res = export_code_tool(h, include_fit_example=True)
+            assert res["success"], res
+            assert ("# Example usage" in res["code"]) is has_example
+            assert ("warnings" in res) is not has_example
+            exec(res["code"], {})
+        finally:
+            _release(h)
+
 
 class TestLoadedModelExport:
     def test_loaded_model_emits_load_model_snippet(self):

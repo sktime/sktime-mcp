@@ -97,7 +97,7 @@ def _load_series_lines(module: str, func: str) -> str:
 
 def _fit_example(
     var_name: str,
-    obj_type: str,
+    obj_type: str | list[str],
     dataset: str | None,
     handle_info: Any,
     demo_datasets: dict,
@@ -106,7 +106,8 @@ def _fit_example(
 
     A forecaster-shaped example (`fit(y)` / `predict(fh)`) is wrong for
     transformers, splitters, and classifiers, which raise AttributeError when
-    the generated code runs (BUG-03).
+    the generated code runs (BUG-03). Returns an empty string for object types
+    without a generic usage pattern (e.g. distances, parameter estimators).
     """
     if obj_type in ("classifier", "regressor"):
         # Panel X + label/target y — use a classification demo dataset.
@@ -148,7 +149,38 @@ for train_idx, test_idx in {var_name}.split(y):
     print("train:", train_idx, "test:", test_idx)
 """
 
-    # Default: forecaster.
+    if obj_type == "clusterer":
+        ds = dataset or "unit_test"
+        module, func = _loader_for(ds, demo_datasets)
+        return f"""
+
+# Example usage (clusterer):
+from {module} import {func}
+X, _ = {func}(return_X_y=True)
+
+{var_name}.fit(X)
+predictions = {var_name}.predict(X)  # cluster label per instance
+print(predictions)
+"""
+
+    if isinstance(obj_type, list) and "metric_forecasting" in obj_type:
+        return f"""
+
+# Example usage (forecasting metric):
+import pandas as pd
+y_train = pd.Series([5.0, 0.5, 4.0, 6.0, 3.0, 5.0, 2.0])
+y_true = pd.Series([3.0, -0.5, 2.0, 7.0, 2.0])
+y_pred = pd.Series([2.5, 0.0, 2.0, 8.0, 1.25])
+y_pred_benchmark = y_pred * 1.1
+
+# y_train and y_pred_benchmark are used by scaled and relative metrics only
+score = {var_name}(y_true, y_pred, y_train=y_train, y_pred_benchmark=y_pred_benchmark)
+print(score)
+"""
+
+    if obj_type != "forecaster":
+        return ""
+
     ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
     module, func = _loader_for(ds, demo_datasets)
     if _loader_returns_pair(module, func):
@@ -349,6 +381,12 @@ def export_code_tool(
                 ),
             }
         example = _fit_example(var_name, obj_type, dataset, handle_info, demo_datasets)
+        if not example:
+            type_name = ", ".join(obj_type) if isinstance(obj_type, list) else obj_type
+            warnings.append(
+                f"No fit example is available for object type '{type_name or 'unknown'}'; "
+                "the exported code contains no usage example."
+            )
         code += example
 
     result = {
