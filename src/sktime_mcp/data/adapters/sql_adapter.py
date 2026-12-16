@@ -93,7 +93,7 @@ class SQLAdapter(DataSourceAdapter):
 
         # Set frequency if specified
         freq = self.config.get("frequency")
-        if freq:
+        if freq is not None:
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
             check_frequency_alignment(df.index, freq)

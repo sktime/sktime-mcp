@@ -184,6 +184,7 @@ You can configure the server's behavior at runtime using environment variables:
 - `SKTIME_MCP_AUTO_FORMAT`: Enables or disables automatic time-series formatting during data loading.
 - `SKTIME_MCP_JOB_MAX_AGE_HOURS`: Hours a finished background job is kept before cleanup (minimum `1`; running and pending jobs are never pruned). Defaults to `24`.
 - `SKTIME_MCP_MAX_HORIZON`: Maximum forecast horizon (steps) a `predict`, `split_data`, or `evaluate` call may request; larger horizons are rejected before any computation. Defaults to `10000`.
+- `SKTIME_MCP_MAX_FREQUENCY_ROWS`: Maximum rows generated when validating or inferring a frequency. Defaults to `1000000`; adapter options cannot override this server setting.
 
 ### Connecting from an LLM Client
 
@@ -273,10 +274,18 @@ The server can be configured via environment variables:
 | `SKTIME_MCP_HTTP_ALLOWED_HOSTS` | Comma-separated `Host` header values the HTTP/SSE app accepts (DNS-rebinding protection) | `"127.0.0.1,127.0.0.1:*,localhost,localhost:*"` |
 | `SKTIME_MCP_HTTP_ALLOWED_ORIGINS` | Comma-separated `Origin` values the HTTP/SSE app accepts, also used as the CORS allow-list | (None) |
 | `SKTIME_MCP_MAX_HORIZON` | Maximum forecast horizon (steps) for `predict` / `split_data` / `evaluate`; larger requests are rejected up front | `10000` |
+| `SKTIME_MCP_MAX_FREQUENCY_ROWS` | Maximum rows generated for frequency alignment or gap filling; minimum `1`; controlled by the server | `1000000` |
 | `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before eviction; minimum `1` | `50` |
 | `SKTIME_MCP_MAX_RESPONSE_TOKENS` | Response token budget; `0` means unlimited | `0` |
 
 Integer settings are validated on every read. Invalid values produce a warning and use the default.
+
+Explicit input frequencies must be positive pandas offset aliases and align with the timestamps.
+Invalid aliases are rejected; an integer index should omit `frequency`.
+The target column cannot also appear in `exog_columns`. Excel engines are limited to
+the engines supported by pandas, rather than arbitrary module names.
+See the [data-input workflow audit](docs/source/developer/data-input-audit.md)
+for tested formats, reproduction commands, and remaining limitations.
 
 ## 📚 Available Tools
 

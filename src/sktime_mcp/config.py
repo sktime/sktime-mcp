@@ -94,6 +94,11 @@ class Settings:
 
     # -- Memory & Response Budgets --
     @property
+    def max_frequency_rows(self) -> int:
+        """Maximum rows in a generated frequency grid; enforced by the server."""
+        return _get_int_env("SKTIME_MCP_MAX_FREQUENCY_ROWS", 1_000_000, minimum=1)
+
+    @property
     def max_data_handles(self) -> int:
         """
         Maximum number of active data handles to retain in memory.

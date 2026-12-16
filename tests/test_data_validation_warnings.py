@@ -15,6 +15,7 @@ def _ambiguous_target_config():
         "data": {
             "date": ["2020-01-01", "2020-01-02", "2020-01-03"],
             "value": [1, 2, 3],
+            "other_value": [4, 5, 6],
         },
     }
 
