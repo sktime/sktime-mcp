@@ -281,7 +281,8 @@ Supported `config.type` values:
 
 Rich metadata for a loaded handle: mtype, scitype, shape, column names, dtypes,
 index level names, inferred frequency, cutoff, missing-value count, a 5-row head
-preview, and per-column summary statistics.
+preview, and per-column summary statistics. A single target with a panel or
+hierarchical index is described as a one-column table.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
