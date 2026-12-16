@@ -215,6 +215,10 @@ Update a fitted estimator with new data.
 
 Escape hatch: call any native method on an instantiated component. Use this for
 scitypes that do not fit the `fit`/`predict` shape — splitters, metrics, aligners.
+After a successful native `fit` or `update`, you can use the same handle with
+`predict`. If a refit or update fails, the previous fitted model remains available.
+If a fit or update is already running on that handle, wait for it to finish
+before retrying the training call.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -281,7 +285,8 @@ Supported `config.type` values:
 
 Rich metadata for a loaded handle: mtype, scitype, shape, column names, dtypes,
 index level names, inferred frequency, cutoff, missing-value count, a 5-row head
-preview, and per-column summary statistics.
+preview, and per-column summary statistics. A single target with a panel or
+hierarchical index is described as a one-column table.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -376,6 +381,8 @@ Specs that reference `np.`/`pd.` are emitted as explicit imports plus the
 constructor call (the server-side `craft()` namespace is not available
 outside the server); a `warnings` list is returned when that is not possible.
 Fit examples unpack `(y, X)` datasets such as `longley` and pass `X`.
+Detector examples fit and predict on the series itself. For segmentation
+datasets, the example unpacks the series from the loader's return value.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |

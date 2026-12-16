@@ -61,3 +61,34 @@ def test_multiindex_flatten_copies_frame():
         json.dumps(out)
     finally:
         executor._handle_manager.release_handle(handle)
+
+
+def test_native_fit_and_update_allow_predict():
+    """A model trained through call_method is usable by the predict tool."""
+    executor = get_executor()
+    handle = instantiate_tool(spec="NaiveForecaster()")["handle"]
+    try:
+        fitted = executor.call_method(handle, "fit", {"y_dataset": "airline"})
+        assert fitted["success"], fitted
+        assert executor._handle_manager.is_fitted(handle)
+        assert executor.predict(handle, fh=[1])["success"]
+
+        new = pd.Series([500.0], index=pd.period_range("1961-01", periods=1, freq="M"))
+        updated = executor.call_method(handle, "update", {"y": new, "update_params": False})
+        assert updated["success"], updated
+        result = executor.predict(handle, fh=[1])
+        assert result["success"], result
+        assert list(result["predictions"].values()) == [500.0]
+    finally:
+        executor._handle_manager.release_handle(handle)
+
+
+def test_failed_native_fit_keeps_handle_unfitted():
+    executor = get_executor()
+    handle = instantiate_tool(spec="NaiveForecaster()")["handle"]
+    try:
+        assert not executor.call_method(handle, "fit", {"y": None})["success"]
+        assert not executor._handle_manager.is_fitted(handle)
+        assert not executor.predict(handle, fh=[1])["success"]
+    finally:
+        executor._handle_manager.release_handle(handle)

@@ -202,3 +202,52 @@ class TestPlotSeriesTool:
         assert result["success"] is False
         assert "fake1" in result["error"]
         assert "fake2" in result["error"]
+
+    @pytest.mark.parametrize(
+        "bad_figsize",
+        [
+            [],
+            [5],
+            [8, 4, 2],
+            [0, 5],
+            [-1, 4],
+            [4, -2],
+            [True, 4],
+            [4, False],
+            ["8", "4"],
+            "84",
+            [float("nan"), 4],
+            [4, float("inf")],
+            [10**400, 4],
+        ],
+    )
+    def test_invalid_figsize_rejected_without_leaking_figures(self, bad_figsize):
+        """Invalid figsize returns a structured error before creating any figure."""
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        _register_series("s1", _make_airline_like())
+        result = plot_series_tool(data_handles=["s1"], figsize=bad_figsize)
+        assert result["success"] is False
+        assert "figsize" in result["error"].lower()
+        assert plt.get_fignums() == []
+
+    def test_no_leaked_figures_on_success_or_savefig_error(self, tmp_path):
+        """Matplotlib figures are closed on both valid calls and save failures."""
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        _register_series("s1", _make_airline_like())
+
+        ok_result = plot_series_tool(data_handles=["s1"], figsize=[8, 4])
+        assert ok_result["success"] is True
+        assert plt.get_fignums() == []
+
+        missing_parent_path = tmp_path / "missing_subdir" / "plot.png"
+        err_result = plot_series_tool(
+            data_handles=["s1"],
+            figsize=[8, 4],
+            path=str(missing_parent_path),
+        )
+        assert err_result["success"] is False
+        assert plt.get_fignums() == []
