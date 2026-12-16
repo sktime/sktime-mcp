@@ -166,7 +166,7 @@ class TestSplitData:
         assert result["n_test"] == 12
         assert result["train_size"] == 48
 
-    def test_split_by_fh_list_uses_max(self):
+    def test_split_by_fh_list_matches_sktime(self):
         executor, handle = _make_executor_with_data()
         self._patch(executor)
         try:
@@ -175,7 +175,7 @@ class TestSplitData:
             self._unpatch()
 
         assert result["success"]
-        assert result["n_test"] == 10
+        assert result["n_test"] == 3
         assert result["train_size"] == 50
 
     def test_split_requires_one_arg(self):

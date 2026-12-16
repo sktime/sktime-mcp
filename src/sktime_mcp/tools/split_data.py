@@ -37,9 +37,11 @@ def split_data_tool(
         The split must leave at least one training observation.
         Mutually exclusive with `fh`.
     fh : int, list of int, or None, default=None
-        Forecast horizon — the number of final time steps to reserve
-        as the test set. Can be a single int or a list of relative
-        step indices. Mutually exclusive with `test_size`.
+        Forecast horizon — either an integer ``k`` (holds out the final
+        ``k`` steps ``1..k``) or a list of positive relative step integers
+        (holds out those specific steps after the cutoff, matching
+        ``sktime.split.temporal_train_test_split``). Mutually exclusive with
+        ``test_size``.
 
     Returns
     -------
@@ -82,17 +84,24 @@ def split_data_tool(
         }
 
     if fh is not None:
-        if isinstance(fh, int):
+        if isinstance(fh, int) and not isinstance(fh, bool):
             if fh < 1:
                 return {
                     "success": False,
                     "error": f"fh must be a positive integer, got {fh}",
                 }
         elif isinstance(fh, list):
-            if not fh or not all(isinstance(step, int) and step > 0 for step in fh):
+            if not fh or not all(
+                isinstance(step, int) and not isinstance(step, bool) and step > 0 for step in fh
+            ):
                 return {
                     "success": False,
                     "error": "fh must be a non-empty list of positive integers.",
+                }
+            if len(set(fh)) != len(fh):
+                return {
+                    "success": False,
+                    "error": "fh must not contain duplicate horizon steps.",
                 }
         else:
             return {
@@ -117,23 +126,30 @@ def split_data_tool(
 
         if test_size is not None:
             n_test = max(1, math.ceil(n * test_size))
-        elif isinstance(fh, int):
-            n_test = fh
+            if n_test >= n:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Test set would be {n_test} samples but the series only has {n} observations."
+                    ),
+                }
+            split_kwargs: dict[str, Any] = {"test_size": n_test}
         else:
-            n_test = max(fh)
-
-        if n_test >= n:
-            return {
-                "success": False,
-                "error": (
-                    f"Test set would be {n_test} samples but the series only has {n} observations."
-                ),
-            }
+            horizon = fh if isinstance(fh, int) else max(fh)
+            if horizon >= n:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Horizon step {horizon} leaves no training observations for a series "
+                        f"with {n} observations."
+                    ),
+                }
+            split_kwargs = {"fh": fh}
 
         if X is not None:
-            y_train, y_test, X_train, X_test = temporal_train_test_split(y, X, test_size=n_test)
+            y_train, y_test, X_train, X_test = temporal_train_test_split(y, X, **split_kwargs)
         else:
-            y_train, y_test = temporal_train_test_split(y, test_size=n_test)
+            y_train, y_test = temporal_train_test_split(y, **split_kwargs)
             X_train, X_test = None, None
 
         # --- cutoff -------------------------------------------------------
