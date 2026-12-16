@@ -95,9 +95,19 @@ def _load_series_lines(module: str, func: str) -> str:
     return f"from {module} import {func}\ny = {func}()"
 
 
+def _alias(var_name: str, name: str) -> str:
+    """Return ``name``, suffixed so it cannot shadow ``var_name``.
+
+    Example templates bind their own helper names, and ``var_name`` is caller
+    supplied: ``var_name="y_true"`` would otherwise rebind the estimator to a
+    Series and the example would raise TypeError when it ran.
+    """
+    return f"{name}_" if name == var_name else name
+
+
 def _fit_example(
     var_name: str,
-    obj_type: str,
+    obj_type: str | list[str],
     dataset: str | None,
     handle_info: Any,
     demo_datasets: dict,
@@ -106,7 +116,8 @@ def _fit_example(
 
     A forecaster-shaped example (`fit(y)` / `predict(fh)`) is wrong for
     transformers, splitters, and classifiers, which raise AttributeError when
-    the generated code runs (BUG-03).
+    the generated code runs (BUG-03). Returns an empty string for object types
+    without a generic usage pattern (e.g. distances, parameter estimators).
     """
     if obj_type in ("classifier", "regressor"):
         # Panel X + label/target y — use a classification demo dataset.
@@ -169,7 +180,55 @@ for train_idx, test_idx in {var_name}.split(y):
     print("train:", train_idx, "test:", test_idx)
 """
 
-    # Default: forecaster.
+    if obj_type == "clusterer":
+        ds = dataset or "unit_test"
+        module, func = _loader_for(ds, demo_datasets)
+        loader = _alias(var_name, func)
+        import_as = "" if loader == func else f" as {loader}"
+        x = _alias(var_name, "X")
+        unused = _alias(var_name, "_")
+        preds = _alias(var_name, "predictions")
+        bi = _alias(var_name, "_builtins")
+        return f"""
+
+# Example usage (clusterer):
+import builtins as {bi}
+from {module} import {func}{import_as}
+{x}, {unused} = {loader}(return_X_y=True)
+
+{var_name}.fit({x})
+{preds} = {var_name}.predict({x})  # cluster label per instance
+{bi}.print({preds})
+"""
+
+    if isinstance(obj_type, list) and "metric_forecasting" in obj_type:
+        pd_ = _alias(var_name, "pd")
+        train = _alias(var_name, "y_train")
+        true = _alias(var_name, "y_true")
+        pred = _alias(var_name, "y_pred")
+        benchmark = _alias(var_name, "y_pred_benchmark")
+        score = _alias(var_name, "score")
+        bi = _alias(var_name, "_builtins")
+        # The y_train= / y_pred_benchmark= keywords are the metric's own API and
+        # stay literal; only the variables bound to them are aliased.
+        return f"""
+
+# Example usage (forecasting metric):
+import builtins as {bi}
+import pandas as {pd_}
+{train} = {pd_}.Series([5.0, 0.5, 4.0, 6.0, 3.0, 5.0, 2.0])
+{true} = {pd_}.Series([3.0, -0.5, 2.0, 7.0, 2.0])
+{pred} = {pd_}.Series([2.5, 0.0, 2.0, 8.0, 1.25])
+{benchmark} = {pred} * 1.1
+
+# y_train and y_pred_benchmark are used by scaled and relative metrics only
+{score} = {var_name}({true}, {pred}, y_train={train}, y_pred_benchmark={benchmark})
+{bi}.print({score})
+"""
+
+    if obj_type != "forecaster":
+        return ""
+
     ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
     module, func = _loader_for(ds, demo_datasets)
     if _loader_returns_pair(module, func):
@@ -370,6 +429,12 @@ def export_code_tool(
                 ),
             }
         example = _fit_example(var_name, obj_type, dataset, handle_info, demo_datasets)
+        if not example:
+            type_name = ", ".join(obj_type) if isinstance(obj_type, list) else obj_type
+            warnings.append(
+                f"No fit example is available for object type '{type_name or 'unknown'}'; "
+                "the exported code contains no usage example."
+            )
         code += example
 
     result = {
