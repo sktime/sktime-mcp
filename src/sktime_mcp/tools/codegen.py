@@ -95,6 +95,16 @@ def _load_series_lines(module: str, func: str) -> str:
     return f"from {module} import {func}\ny = {func}()"
 
 
+def _alias(var_name: str, name: str) -> str:
+    """Return ``name``, suffixed so it cannot shadow ``var_name``.
+
+    Example templates bind their own helper names, and ``var_name`` is caller
+    supplied: ``var_name="y_true"`` would otherwise rebind the estimator to a
+    Series and the example would raise TypeError when it ran.
+    """
+    return f"{name}_" if name == var_name else name
+
+
 def _fit_example(
     var_name: str,
     obj_type: str | list[str],
@@ -173,30 +183,47 @@ for train_idx, test_idx in {var_name}.split(y):
     if obj_type == "clusterer":
         ds = dataset or "unit_test"
         module, func = _loader_for(ds, demo_datasets)
+        loader = _alias(var_name, func)
+        import_as = "" if loader == func else f" as {loader}"
+        x = _alias(var_name, "X")
+        unused = _alias(var_name, "_")
+        preds = _alias(var_name, "predictions")
+        bi = _alias(var_name, "_builtins")
         return f"""
 
 # Example usage (clusterer):
-from {module} import {func}
-X, _ = {func}(return_X_y=True)
+import builtins as {bi}
+from {module} import {func}{import_as}
+{x}, {unused} = {loader}(return_X_y=True)
 
-{var_name}.fit(X)
-predictions = {var_name}.predict(X)  # cluster label per instance
-print(predictions)
+{var_name}.fit({x})
+{preds} = {var_name}.predict({x})  # cluster label per instance
+{bi}.print({preds})
 """
 
     if isinstance(obj_type, list) and "metric_forecasting" in obj_type:
+        pd_ = _alias(var_name, "pd")
+        train = _alias(var_name, "y_train")
+        true = _alias(var_name, "y_true")
+        pred = _alias(var_name, "y_pred")
+        benchmark = _alias(var_name, "y_pred_benchmark")
+        score = _alias(var_name, "score")
+        bi = _alias(var_name, "_builtins")
+        # The y_train= / y_pred_benchmark= keywords are the metric's own API and
+        # stay literal; only the variables bound to them are aliased.
         return f"""
 
 # Example usage (forecasting metric):
-import pandas as pd
-y_train = pd.Series([5.0, 0.5, 4.0, 6.0, 3.0, 5.0, 2.0])
-y_true = pd.Series([3.0, -0.5, 2.0, 7.0, 2.0])
-y_pred = pd.Series([2.5, 0.0, 2.0, 8.0, 1.25])
-y_pred_benchmark = y_pred * 1.1
+import builtins as {bi}
+import pandas as {pd_}
+{train} = {pd_}.Series([5.0, 0.5, 4.0, 6.0, 3.0, 5.0, 2.0])
+{true} = {pd_}.Series([3.0, -0.5, 2.0, 7.0, 2.0])
+{pred} = {pd_}.Series([2.5, 0.0, 2.0, 8.0, 1.25])
+{benchmark} = {pred} * 1.1
 
 # y_train and y_pred_benchmark are used by scaled and relative metrics only
-score = {var_name}(y_true, y_pred, y_train=y_train, y_pred_benchmark=y_pred_benchmark)
-print(score)
+{score} = {var_name}({true}, {pred}, y_train={train}, y_pred_benchmark={benchmark})
+{bi}.print({score})
 """
 
     if obj_type != "forecaster":

@@ -116,6 +116,42 @@ class TestScitypeExampleRuns:
         finally:
             _release(h)
 
+    @pytest.mark.parametrize(
+        ("spec", "var_name"),
+        [
+            # Names the metric example binds itself.
+            ("MeanAbsoluteScaledError()", "y_true"),
+            ("MeanAbsoluteScaledError()", "y_pred"),
+            ("MeanAbsoluteScaledError()", "y_train"),
+            ("MeanAbsoluteScaledError()", "y_pred_benchmark"),
+            ("MeanAbsoluteScaledError()", "pd"),
+            ("MeanAbsoluteScaledError()", "score"),
+            ("MeanAbsoluteScaledError()", "print"),
+            ("MeanAbsoluteScaledError()", "_builtins"),
+            # Names the clusterer example binds itself.
+            ("TimeSeriesKMeans()", "X"),
+            ("TimeSeriesKMeans()", "_"),
+            ("TimeSeriesKMeans()", "predictions"),
+            ("TimeSeriesKMeans()", "print"),
+            ("TimeSeriesKMeans()", "load_unit_test"),
+            ("TimeSeriesKMeans()", "_builtins"),
+        ],
+    )
+    def test_example_survives_var_name_collision(self, spec, var_name):
+        """A var_name matching an example's own helper must not break the code.
+
+        These names pass identifier validation, so without aliasing the export
+        returned success=True for code that raised TypeError when run.
+        """
+        h = _handle(spec)
+        try:
+            res = export_code_tool(h, include_fit_example=True, var_name=var_name)
+            assert res["success"], res
+            assert "# Example usage" in res["code"]
+            exec(res["code"], {})
+        finally:
+            _release(h)
+
 
 class TestLoadedModelExport:
     def test_loaded_model_emits_load_model_snippet(self):
