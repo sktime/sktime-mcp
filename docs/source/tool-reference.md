@@ -215,6 +215,10 @@ Update a fitted estimator with new data.
 
 Escape hatch: call any native method on an instantiated component. Use this for
 scitypes that do not fit the `fit`/`predict` shape — splitters, metrics, aligners.
+After a successful native `fit` or `update`, you can use the same handle with
+`predict`. If a refit or update fails, the previous fitted model remains available.
+If a fit or update is already running on that handle, wait for it to finish
+before retrying the training call.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
