@@ -1369,6 +1369,48 @@ class Executor:
                         }
                 elif mode == "predict_var":
                     predictions = instance.predict_var(fh=fh, **kwargs)
+                    # NaiveForecaster (and unnamed Series fits) return RangeIndex / integer
+                    # columns like 0; restore fitted feature names or normalized string keys
+                    # before registering the prediction handle and serializing to JSON (N-3).
+                    if isinstance(predictions, pd.DataFrame):
+                        feature_names = (getattr(instance, "_y_metadata", None) or {}).get(
+                            "feature_names"
+                        )
+                        if (
+                            isinstance(predictions.columns, pd.RangeIndex)
+                            and isinstance(feature_names, list)
+                            and len(feature_names) == predictions.shape[1]
+                            and all(isinstance(c, str) and c for c in feature_names)
+                        ):
+                            predictions = predictions.copy()
+                            predictions.columns = feature_names
+                        elif not isinstance(predictions.columns, pd.MultiIndex) and any(
+                            not isinstance(c, str) for c in predictions.columns
+                        ):
+                            predictions = predictions.copy()
+                            if predictions.shape[1] == 1 and pd.api.types.is_integer_dtype(
+                                predictions.columns
+                            ):
+                                predictions.columns = ["target"]
+                            else:
+                                cols = list(predictions.columns)
+                                used = {c for c in cols if isinstance(c, str)}
+                                seen: set[str] = set()
+                                normalized: list[str] = []
+                                for c in cols:
+                                    if isinstance(c, str) and c not in seen:
+                                        label = c
+                                    else:
+                                        base = str(c)
+                                        label = base
+                                        suffix = 2
+                                        while label in used or label in seen:
+                                            label = f"{base}_{suffix}"
+                                            suffix += 1
+                                        used.add(label)
+                                    seen.add(label)
+                                    normalized.append(label)
+                                predictions.columns = normalized
                 else:
                     return {"success": False, "error": f"Unknown prediction mode: {mode}"}
 
@@ -1443,8 +1485,24 @@ class Executor:
                 out["intervals"] = result
                 out["coverage"] = coverage
             elif mode == "predict_quantiles":
+                resolved_alpha: Any = alpha
+                if isinstance(predictions, pd.DataFrame) and isinstance(
+                    predictions.columns, pd.MultiIndex
+                ):
+                    levels: list[Any] = []
+                    for col in predictions.columns.values:
+                        q = col[-1]
+                        if not isinstance(q, bool):
+                            with contextlib.suppress(TypeError, ValueError):
+                                q = float(q)
+                        if q not in levels:
+                            levels.append(q)
+                    if levels:
+                        resolved_alpha = levels
+                elif isinstance(alpha, (int, float)) and not isinstance(alpha, bool):
+                    resolved_alpha = [float(alpha)]
                 out["quantiles"] = result
-                out["alpha"] = alpha
+                out["alpha"] = resolved_alpha
             else:
                 out["predictions"] = result
             if truncated_note:
