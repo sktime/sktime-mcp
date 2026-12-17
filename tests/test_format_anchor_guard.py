@@ -195,6 +195,24 @@ class TestMismatchedAnchorLeavesSeriesUnchanged:
 
 
 class TestChangesMadeCounts:
+    def test_kept_duplicate_timestamps_skip_reindexing(self):
+        ex = get_executor()
+        dates = ["2023-01-01", "2023-01-02", "2023-01-02", "2023-01-03"]
+        src = _register(ex, "fmt_keep_duplicates", dates)
+        original = ex._data_handles[src]["y"]
+        ex._data_handles[src]["X"] = original.to_frame("exog")
+        result = None
+        try:
+            result = ex.format_data_handle(src, remove_duplicates=False)
+            assert result["success"], result
+            output = ex._data_handles[result["data_handle"]]
+            pd.testing.assert_series_equal(output["y"], original)
+            pd.testing.assert_frame_equal(output["X"], original.to_frame("exog"))
+            assert result["changes_made"]["duplicates_removed"] == 0
+            assert not result["changes_made"]["frequency_set"]
+        finally:
+            _pop(ex, src, result.get("data_handle") if result else None)
+
     def test_counts_are_plain_ints_and_non_negative(self):
         ex = get_executor()
         dates = _dates("2023-01-01", 8, "D", 3) + ["2023-01-02 00:00:00"]
