@@ -167,7 +167,7 @@ def save_data_tool(
                 # The base week's ending weekday is the observation label.
                 # For 2W-MON, using the full period's end would shift it by a week.
                 weeks = out_df[time_column].dt.asfreq(time_dtype.freq.base, how="start")
-                out_df[time_column] = weeks.dt.end_time.dt.normalize()
+                out_df[time_column] = weeks.dt.asfreq("D", how="end").astype(str)
             if fmt == "json":
                 # Period/Timestamp values are not JSON serialisable as-is.
                 for col in index_columns:

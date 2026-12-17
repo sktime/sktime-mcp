@@ -360,6 +360,21 @@ class TestSaveData:
         finally:
             self._unpatch()
 
+    @pytest.mark.parametrize("fmt", ["csv", "json"])
+    def test_save_historical_weekly_periods(self, tmp_path, fmt):
+        executor = Executor()
+        weeks = pd.period_range("1500-01-01", periods=2, freq="2W-MON", name="date")
+        executor._register_data_handle("historical", {"y": pd.Series([1, 2], index=weeks)})
+        path = tmp_path / f"historical.{fmt}"
+        self._patch(executor)
+        try:
+            saved = save_data_tool("historical", path=str(path), format=fmt)
+        finally:
+            self._unpatch()
+        assert saved["success"], saved
+        frame = pd.read_csv(path) if fmt == "csv" else pd.read_json(path, convert_dates=False)
+        assert frame["date"].tolist() == ["1500-01-01", "1500-01-15"]
+
     def test_save_unsupported_format(self):
         executor, handle = _make_executor_with_data()
         self._patch(executor)
