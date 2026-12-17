@@ -2194,12 +2194,19 @@ class Executor:
         # onto a mis-anchored range (monthly data on the 15th -> "MS", weekly
         # Mondays -> "W" = W-SUN) used to replace every value with NaN (#556).
         freq_to_set: Any = None
-        if (
+        should_infer_freq = (
             auto_infer_freq
             and isinstance(y.index, pd.DatetimeIndex)
             and y.index.freq is None
             and len(y) > 1
+        )
+        if should_infer_freq and (
+            not y.index.is_unique or (X is not None and not X.index.is_unique)
         ):
+            changes_made["frequency_warning"] = (
+                "Reindexing skipped because duplicate timestamps were kept."
+            )
+        elif should_infer_freq:
             most_common_diff = y.index.to_series().diff().dropna().mode()[0]
             full_range = None
             rejected: Any = None
