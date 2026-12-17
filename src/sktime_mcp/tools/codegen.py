@@ -88,11 +88,21 @@ def _loader_returns_pair(module: str, func: str) -> bool:
     return arities == {2}
 
 
-def _load_series_lines(module: str, func: str) -> str:
+def _loader_import(module: str, func: str, var_name: str) -> tuple[str, str]:
+    """Return an import line and a loader name that leaves the estimator intact."""
+    loader = _alias(var_name, func)
+    alias = f" as {loader}" if loader != func else ""
+    return f"from {module} import {func}{alias}", loader
+
+
+def _load_series_lines(module: str, func: str, var_name: str) -> str:
     """Import + load lines for a demo dataset, unpacking ``(y, X)`` loaders."""
+    import_line, loader = _loader_import(module, func, var_name)
+    y = _alias(var_name, "y")
     if _loader_returns_pair(module, func):
-        return f"from {module} import {func}\ny, X = {func}()  # X: exogenous features"
-    return f"from {module} import {func}\ny = {func}()"
+        x = _alias(var_name, "X")
+        return f"{import_line}\n{y}, {x} = {loader}()  # X: exogenous features"
+    return f"{import_line}\n{y} = {loader}()"
 
 
 def _alias(var_name: str, name: str) -> str:
@@ -119,20 +129,27 @@ def _fit_example(
     the generated code runs (BUG-03). Returns an empty string for object types
     without a generic usage pattern (e.g. distances, parameter estimators).
     """
+    y = _alias(var_name, "y")
+    x = _alias(var_name, "X")
+    preds = _alias(var_name, "predictions")
+    bi = _alias(var_name, "_builtins")
+
     if obj_type in ("classifier", "regressor"):
         # Panel X + label/target y — use a classification demo dataset.
         ds = dataset or "arrow_head"
         module, func = _loader_for(ds, demo_datasets)
+        import_line, loader = _loader_import(module, func, var_name)
         verb = "class" if obj_type == "classifier" else "value"
         return f"""
 
 # Example usage ({obj_type}):
-from {module} import {func}
-X, y = {func}(return_X_y=True)
+import builtins as {bi}
+{import_line}
+{x}, {y} = {loader}(return_X_y=True)
 
-{var_name}.fit(X, y)
-predictions = {var_name}.predict(X)  # predicted {verb} per instance
-print(predictions)
+{var_name}.fit({x}, {y})
+{preds} = {var_name}.predict({x})  # predicted {verb} per instance
+{bi}.print({preds})
 """
 
     if obj_type == "detector":
@@ -152,32 +169,37 @@ if {builtins}.isinstance({series}, {builtins}.tuple):
     {series} = {series}[0]  # Segmentation loaders also return the period and change points.
 
 {var_name}.fit({series})
-predictions = {var_name}.predict({series})
-{builtins}.print(predictions)
+{preds} = {var_name}.predict({series})
+{builtins}.print({preds})
 """
 
     if obj_type == "transformer":
         ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
         module, func = _loader_for(ds, demo_datasets)
+        transformed = _alias(var_name, "y_transformed")
         return f"""
 
 # Example usage (transformer):
-{_load_series_lines(module, func)}
+import builtins as {bi}
+{_load_series_lines(module, func, var_name)}
 
-y_transformed = {var_name}.fit_transform(y)
-print(y_transformed)
+{transformed} = {var_name}.fit_transform({y})
+{bi}.print({transformed})
 """
 
     if obj_type == "splitter":
         ds = dataset or "airline"
         module, func = _loader_for(ds, demo_datasets)
+        train = _alias(var_name, "train_idx")
+        test = _alias(var_name, "test_idx")
         return f"""
 
 # Example usage (splitter):
-{_load_series_lines(module, func)}
+import builtins as {bi}
+{_load_series_lines(module, func, var_name)}
 
-for train_idx, test_idx in {var_name}.split(y):
-    print("train:", train_idx, "test:", test_idx)
+for {train}, {test} in {var_name}.split({y}):
+    {bi}.print("train:", {train}, "test:", {test})
 """
 
     if obj_type == "clusterer":
@@ -231,31 +253,41 @@ import pandas as {pd_}
 
     ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
     module, func = _loader_for(ds, demo_datasets)
+    import_line, loader = _loader_import(module, func, var_name)
     if _loader_returns_pair(module, func):
         # Exogenous X must also cover the forecast horizon, so hold out the
         # tail of the dataset instead of forecasting past its end (F-28).
+        split = _alias(var_name, "temporal_train_test_split")
+        split_alias = f" as {split}" if split != "temporal_train_test_split" else ""
+        y_train = _alias(var_name, "y_train")
+        y_test = _alias(var_name, "y_test")
+        x_train = _alias(var_name, "X_train")
+        x_test = _alias(var_name, "X_test")
         return f"""
 
 # Example usage (forecaster with exogenous X):
-from {module} import {func}
-from sktime.split import temporal_train_test_split
-y, X = {func}()
-y_train, y_test, X_train, X_test = temporal_train_test_split(y, X, test_size=4)
+import builtins as {bi}
+{import_line}
+from sktime.split import temporal_train_test_split{split_alias}
+{y}, {x} = {loader}()
+{y_train}, {y_test}, {x_train}, {x_test} = {split}({y}, {x}, test_size=4)
 
-{var_name}.fit(y_train, X=X_train, fh=y_test.index)
-predictions = {var_name}.predict(X=X_test)
-print(predictions)
+{var_name}.fit({y_train}, X={x_train}, fh={y_test}.index)
+{preds} = {var_name}.predict(X={x_test})
+{bi}.print({preds})
 """
+    fh = _alias(var_name, "fh")
     return f"""
 
 # Example usage (forecaster):
-from {module} import {func}
-y = {func}()
+import builtins as {bi}
+{import_line}
+{y} = {loader}()
 
-{var_name}.fit(y)
-fh = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]  # 12-step ahead forecast
-predictions = {var_name}.predict(fh=fh)
-print(predictions)
+{var_name}.fit({y})
+{fh} = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]  # 12-step ahead forecast
+{preds} = {var_name}.predict(fh={fh})
+{bi}.print({preds})
 """
 
 
