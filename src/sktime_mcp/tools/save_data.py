@@ -159,6 +159,15 @@ def save_data_tool(
             # csv/json: the index becomes explicit column(s) so the file
             # round-trips through load_data_source(time_column=...) (N-2).
             out_df, index_columns = _index_to_columns(df)
+            time_column = index_columns[-1]
+            time_dtype = out_df[time_column].dtype
+            if isinstance(time_dtype, pd.PeriodDtype) and isinstance(
+                time_dtype.freq, pd.offsets.Week
+            ):
+                # The base week's ending weekday is the observation label.
+                # For 2W-MON, using the full period's end would shift it by a week.
+                weeks = out_df[time_column].dt.asfreq(time_dtype.freq.base, how="start")
+                out_df[time_column] = weeks.dt.end_time.dt.normalize()
             if fmt == "json":
                 # Period/Timestamp values are not JSON serialisable as-is.
                 for col in index_columns:
