@@ -11,6 +11,7 @@ import keyword
 import re
 import textwrap
 from typing import Any
+from unicodedata import normalize
 
 from sktime_mcp.runtime.executor import _get_demo_datasets
 from sktime_mcp.runtime.handles import get_handle_manager
@@ -112,7 +113,7 @@ def _alias(var_name: str, name: str) -> str:
     supplied: ``var_name="y_true"`` would otherwise rebind the estimator to a
     Series and the example would raise TypeError when it ran.
     """
-    return f"{name}_" if name == var_name else name
+    return f"{name}_" if normalize("NFKC", name) == normalize("NFKC", var_name) else name
 
 
 def _fit_example(
@@ -155,22 +156,20 @@ import builtins as {bi}
     if obj_type == "detector":
         ds = dataset or handle_info.metadata.get("training_dataset") or "airline"
         module, func = _loader_for(ds, demo_datasets)
-        series = "signal" if var_name != "signal" else "series"
-        loader = func if var_name != func else "load_signal"
-        alias = "" if loader == func else f" as {loader}"
-        builtins = "_builtins" if var_name != "_builtins" else "_py_builtins"
+        series = _alias(var_name, "signal")
+        import_line, loader = _loader_import(module, func, var_name)
         return f"""
 
 # Example usage (detector):
-import builtins as {builtins}
-from {module} import {func}{alias}
+import builtins as {bi}
+{import_line}
 {series} = {loader}()
-if {builtins}.isinstance({series}, {builtins}.tuple):
+if {bi}.isinstance({series}, {bi}.tuple):
     {series} = {series}[0]  # Segmentation loaders also return the period and change points.
 
 {var_name}.fit({series})
 {preds} = {var_name}.predict({series})
-{builtins}.print({preds})
+{bi}.print({preds})
 """
 
     if obj_type == "transformer":

@@ -9,6 +9,7 @@
 """
 
 import contextlib
+from unicodedata import normalize
 
 import pytest
 
@@ -101,11 +102,13 @@ class TestScitypeExampleRuns:
         [
             ("NaiveForecaster()", "y", None),
             ("NaiveForecaster()", "fh", None),
+            ("NaiveForecaster()", "_ｂuiltins", None),
             ("NaiveForecaster()", "X_train", "longley"),
             ("DummyClassifier()", "X", None),
             ("Deseasonalizer()", "load_airline", None),
             ("SlidingWindowSplitter(window_length=24)", "train_idx", None),
             ("BinarySegmentation(threshold=1.0)", "predictions", None),
+            ("BinarySegmentation(threshold=1.0)", "ｓignal", None),
         ],
     )
     def test_fit_example_preserves_estimator_name(self, spec, var_name, dataset):
@@ -117,7 +120,7 @@ class TestScitypeExampleRuns:
             assert result["success"], result
             namespace = {}
             exec(result["code"], namespace)
-            assert callable(namespace[var_name].get_params)
+            assert callable(namespace[normalize("NFKC", var_name)].get_params)
         finally:
             _release(handle)
 
