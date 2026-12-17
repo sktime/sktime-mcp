@@ -148,6 +148,25 @@ def test_misaligned_frequency_keeps_data_and_warns():
     assert any("'date'" in w and "not used as the time index" in w for w in warnings)
 
 
+def test_missing_scalar_label_is_skipped():
+    data = pd.DataFrame([[0.0, d, v] for d, v in zip(DATES, VALUES, strict=True)])
+    data.columns = [pd.NA, "date", "y"]
+
+    df, warnings = _load(data)
+
+    _assert_dates_detected(df, warnings, "date")
+
+
+@pytest.mark.parametrize("freq", ["0D", "0h"])
+def test_zero_step_frequency_keeps_data_and_warns(freq):
+    data = pd.DataFrame({"date": DATES, "y": VALUES})
+
+    df, warnings = _load(data, frequency=freq)
+
+    pd.testing.assert_frame_equal(df, data)
+    assert any(f"frequency {freq!r} has a zero step" in w for w in warnings)
+
+
 @pytest.mark.parametrize(
     "index",
     [

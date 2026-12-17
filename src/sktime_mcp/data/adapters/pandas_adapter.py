@@ -155,8 +155,11 @@ class PandasAdapter(DataSourceAdapter):
         repeated = set(df.columns[df.columns.duplicated()])
 
         for col, dtype in zip(df.columns, df.dtypes, strict=True):
-            # None and "" mean "no time column" to coerce_time_index
-            if col is None or col == "" or col in reserved or col in repeated:
+            # A missing label (None, NaN, pd.NA) cannot be compared safely
+            if pd.api.types.is_scalar(col) and pd.isna(col):
+                continue
+            # "" means "no time column" to coerce_time_index
+            if col == "" or col in reserved or col in repeated:
                 continue
 
             # Check by name
@@ -190,7 +193,10 @@ class PandasAdapter(DataSourceAdapter):
             if indexed.index.has_duplicates:
                 raise ValueError("it has duplicate values")
             if freq:
-                check_frequency_alignment(indexed.index.sort_values(), freq)
+                try:
+                    check_frequency_alignment(indexed.index.sort_values(), freq)
+                except ZeroDivisionError:
+                    raise ValueError(f"frequency {freq!r} has a zero step") from None
         except (ValueError, TypeError, OverflowError) as e:
             reason = str(e).rstrip(".")
             message = (
