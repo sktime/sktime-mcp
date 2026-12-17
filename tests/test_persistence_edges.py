@@ -327,3 +327,52 @@ class TestSaveDataEdges:
         assert res["success"], res
         assert res["time_column"] is None
         assert "index" in res["note"].lower()
+
+
+def test_format_fills_exog_without_copying_between_instances(register_handle):
+    index = pd.MultiIndex.from_product([["a", "b", "c"], range(2)])
+    y = pd.DataFrame({"target": [1, 2, 3, 4, 5, 6]}, index=index)
+    x = pd.DataFrame({"feature": [1.0, None, None, 5.0, None, None]}, index=index)
+    handle = register_handle("panel_with_exog", y, x)
+    executor = get_executor()
+    result = executor.format_data_handle(handle, auto_infer_freq=False)
+    assert result["success"], result
+    formatted = result["data_handle"]
+    try:
+        data = executor._data_handles[formatted]
+        pd.testing.assert_frame_equal(data["y"], y)
+        assert data["X"].loc["a", "feature"].tolist() == [1.0, 1.0]
+        assert data["X"].loc["b", "feature"].tolist() == [5.0, 5.0]
+        assert data["X"].loc["c", "feature"].isna().all()
+        assert result["changes_made"]["missing_filled"] == 2
+    finally:
+        executor._data_handles.pop(formatted, None)
+
+
+@pytest.mark.parametrize("auto_format", [False, True], ids=["explicit", "on-load"])
+def test_format_fills_one_level_multiindex(monkeypatch, auto_format):
+    executor = get_executor()
+    monkeypatch.setattr(executor, "_auto_format_enabled", auto_format)
+    index = pd.MultiIndex.from_arrays([[0, 1, 2]], names=["time"])
+    data = pd.DataFrame({"target": [1.0, None, 3.0], "feature": [None, 5.0, 6.0]}, index=index)
+    loaded = executor.load_data_source(
+        {"type": "pandas", "data": data, "target_column": "target", "exog_columns": ["feature"]}
+    )
+    assert loaded["success"], loaded
+    handles = [loaded["data_handle"]]
+    try:
+        if auto_format:
+            formatted = loaded
+            assert formatted.get("formatted"), formatted
+        else:
+            formatted = transform_data_tool(loaded["data_handle"], action="format")
+            assert formatted["success"], formatted
+            handles.append(formatted["data_handle"])
+        result = executor._data_handles[formatted["data_handle"]]
+        pd.testing.assert_index_equal(result["y"].index, index)
+        pd.testing.assert_index_equal(result["X"].index, index)
+        assert result["y"].tolist() == [1.0, 1.0, 3.0]
+        assert result["X"]["feature"].tolist() == [5.0, 5.0, 6.0]
+    finally:
+        for handle in handles:
+            executor._data_handles.pop(handle, None)

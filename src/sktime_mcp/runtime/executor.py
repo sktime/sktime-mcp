@@ -2250,14 +2250,25 @@ class Executor:
                 )
 
         # 4. Fill missing values
-        if fill_missing and y.isna().any(axis=None):
-            n_missing = (
-                int(y.isna().sum().sum()) if isinstance(y, pd.DataFrame) else int(y.isna().sum())
-            )
-            y = y.ffill().bfill()
+        if fill_missing:
+
+            def fill_series(data: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
+                if not data.isna().any(axis=None):
+                    return data
+                if isinstance(data.index, pd.MultiIndex) and data.index.nlevels > 1:
+                    levels = list(range(data.index.nlevels - 1))
+                    grouped = data.groupby(level=levels, sort=False, dropna=False)
+                    filled = grouped.transform(lambda group: group.ffill().bfill())
+                else:
+                    filled = data.ffill().bfill()
+                changes_made["missing_filled"] += int(
+                    data.isna().to_numpy().sum() - filled.isna().to_numpy().sum()
+                )
+                return filled
+
+            y = fill_series(y)
             if X is not None:
-                X = X.ffill().bfill()
-            changes_made["missing_filled"] = n_missing
+                X = fill_series(X)
 
         # 5. Set frequency explicitly on index (reindex already did; ffill/bfill keep it)
         if freq_to_set is not None and isinstance(y.index, pd.DatetimeIndex):
