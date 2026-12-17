@@ -383,9 +383,8 @@ outside the server); a `warnings` list is returned when that is not possible.
 Fit examples unpack `(y, X)` datasets such as `longley` and pass `X`.
 Detector examples fit and predict on the series itself. For segmentation
 datasets, the example unpacks the series from the loader's return value.
-In the detector, clusterer and forecasting-metric examples, the helper names
-the snippet binds are aliased when they would collide with `var_name`, so
-values such as `y_true` or `X` still produce runnable code.
+Fit examples rename helper variables when they would collide with `var_name`,
+so values such as `y_true` or `X` still produce runnable code.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
