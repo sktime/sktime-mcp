@@ -1944,7 +1944,8 @@ class Executor:
             # Update metadata to reflect the target and used columns
             metadata = adapter.get_metadata().copy()
             validation_report = _merge_adapter_validation_warnings(validation_report, metadata)
-            metadata["columns"] = [y.name if hasattr(y, "name") and y.name else "target"]
+            target_name = getattr(y, "name", None)
+            metadata["columns"] = [target_name if target_name is not None else "target"]
             if X is not None:
                 metadata["exog_columns"] = list(X.columns)
             # Inject column dtypes so LLMs can distinguish time index vs target
@@ -2082,7 +2083,8 @@ class Executor:
 
             metadata = adapter.get_metadata().copy()
             validation_report = _merge_adapter_validation_warnings(validation_report, metadata)
-            metadata["columns"] = [y.name if hasattr(y, "name") and y.name else "target"]
+            target_name = getattr(y, "name", None)
+            metadata["columns"] = [target_name if target_name is not None else "target"]
             if X is not None:
                 metadata["exog_columns"] = list(X.columns)
             # Inject column dtypes so LLMs can distinguish time index vs target

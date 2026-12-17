@@ -350,3 +350,30 @@ def test_inspect_preserves_falsey_series_name(monkeypatch):
     assert result["success"], result
     assert result["columns"] == [0]
     assert result["dtypes"] == {"0": "float64"}
+
+
+@pytest.mark.parametrize("label", ["", 0], ids=["empty-string", "zero"])
+@pytest.mark.parametrize("run_async", [False, True], ids=["sync", "async"])
+async def test_load_and_inspect_agree_on_falsey_target_name(monkeypatch, label, run_async):
+    import sktime_mcp.tools.inspect_data as mod
+
+    executor = Executor()
+    monkeypatch.setattr(mod, "get_executor", lambda: executor)
+    config = {
+        "type": "pandas",
+        "data": pd.DataFrame({label: [1.0, 2.0, 3.0]}),
+        "target_column": label,
+    }
+    if run_async:
+        loaded = await executor.load_data_source_async(config)
+    else:
+        loaded = executor.load_data_source(config)
+    assert loaded["success"], loaded
+    handle = loaded["data_handle"]
+    try:
+        inspected = inspect_data_tool(handle)
+        assert inspected["success"], inspected
+        assert loaded["metadata"]["columns"] == inspected["columns"] == [label]
+        assert inspected["dtypes"] == {str(label): "float64"}
+    finally:
+        executor._data_handles.pop(handle, None)

@@ -287,7 +287,9 @@ Rich metadata for a loaded handle: mtype, scitype, shape, column names, dtypes,
 index level names, inferred frequency, cutoff, missing-value count, a 5-row head
 preview, and per-column summary statistics. A single target with a panel or
 hierarchical index is described as a one-column table. Named targets retain
-their column label, including labels such as `0`.
+their column label, including labels such as `0` or an empty string. The
+`columns` list preserves target label types. The `dtypes` map uses string
+keys, so use `dtypes["0"]` to look up the type of column `0`.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
