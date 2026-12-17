@@ -323,6 +323,58 @@ class TestSaveData:
         finally:
             self._unpatch()
 
+    @pytest.mark.parametrize("freq", ["W-MON", "2W-MON"])
+    @pytest.mark.parametrize("fmt", ["csv", "json"])
+    def test_save_weekly_periods_roundtrip(self, tmp_path, freq, fmt):
+        executor = Executor()
+        dates = pd.date_range("2024-01-01", periods=4, freq=freq)
+        loaded = executor.load_data_source(
+            {
+                "type": "pandas",
+                "data": {"date": dates.strftime("%Y-%m-%d").tolist(), "y": [1, 2, 3, 4]},
+                "time_column": "date",
+                "target_column": "y",
+            }
+        )
+        assert loaded["success"], loaded
+        original = executor._data_handles[loaded["data_handle"]]["y"]
+        assert isinstance(original.index, pd.PeriodIndex)
+        self._patch(executor)
+        try:
+            path = str(tmp_path / f"out.{fmt}")
+            saved = save_data_tool(loaded["data_handle"], path=path, format=fmt)
+            assert saved["success"], saved
+            restored = executor.load_data_source(
+                {
+                    "type": "file",
+                    "path": path,
+                    "time_column": saved["time_column"],
+                    "target_column": "y",
+                }
+            )
+            assert restored["success"], restored
+            pd.testing.assert_series_equal(
+                executor._data_handles[restored["data_handle"]]["y"],
+                original.rename_axis(None),
+            )
+        finally:
+            self._unpatch()
+
+    @pytest.mark.parametrize("fmt", ["csv", "json"])
+    def test_save_historical_weekly_periods(self, tmp_path, fmt):
+        executor = Executor()
+        weeks = pd.period_range("1500-01-01", periods=2, freq="2W-MON", name="date")
+        executor._register_data_handle("historical", {"y": pd.Series([1, 2], index=weeks)})
+        path = tmp_path / f"historical.{fmt}"
+        self._patch(executor)
+        try:
+            saved = save_data_tool("historical", path=str(path), format=fmt)
+        finally:
+            self._unpatch()
+        assert saved["success"], saved
+        frame = pd.read_csv(path) if fmt == "csv" else pd.read_json(path, convert_dates=False)
+        assert frame["date"].tolist() == ["1500-01-01", "1500-01-15"]
+
     def test_save_unsupported_format(self):
         executor, handle = _make_executor_with_data()
         self._patch(executor)
