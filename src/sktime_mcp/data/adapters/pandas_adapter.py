@@ -59,6 +59,7 @@ class PandasAdapter(DataSourceAdapter):
 
         # Set time index
         time_col = self.config.get("time_column")
+        detected = False
 
         if time_col:
             # User specified time column
@@ -68,19 +69,23 @@ class PandasAdapter(DataSourceAdapter):
                     raise ValueError(f"Time columns {missing} not found in data")
             elif time_col not in df.columns:
                 raise ValueError(f"Time column '{time_col}' not found in data")
-        elif not isinstance(df.index, (pd.DatetimeIndex, pd.RangeIndex, pd.Index)):
-            # Try to detect time column
+        elif time_col in (None, "") and self._has_default_index(df):
             time_col = self._detect_time_column(df)
+            detected = time_col is not None
+
+        freq = self.config.get("frequency")
 
         # Integer columns become an integer index; only date-like values are
         # parsed to datetime (shared with the file and SQL adapters, F-13/F-35)
-        df, index_warnings = coerce_time_index(df, time_col)
+        if detected:
+            df, index_warnings, freq = self._use_detected_column(df, time_col, freq)
+        else:
+            df, index_warnings = coerce_time_index(df, time_col)
 
         # Sort by index
         df = df.sort_index()
 
         # Infer or set frequency
-        freq = self.config.get("frequency")
         if freq:
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
@@ -115,25 +120,115 @@ class PandasAdapter(DataSourceAdapter):
 
         return df
 
-    def _detect_time_column(self, df: pd.DataFrame) -> str:
+    @staticmethod
+    def _has_default_index(df: pd.DataFrame) -> bool:
+        """True if the index is the one pandas adds when none is given."""
+        index = df.index
+        return (
+            isinstance(index, pd.RangeIndex)
+            and index.name is None
+            and index.start == 0
+            and index.step == 1
+        )
+
+    def _detect_time_column(self, df: pd.DataFrame) -> Any:
         """
         Try to detect which column is the time column.
 
-        Looks for columns with datetime-like names or types.
+        Looks for columns with datetime-like names or types. The target and
+        exogenous columns are never picked, and at least one data column is
+        always left over.
+
+        Returns the column label, or None if there is no candidate.
         """
+        if len(df.columns) < 2:
+            return None
+
         # Common time column names
         time_names = ["date", "time", "datetime", "timestamp", "ds", "period"]
 
-        for col in df.columns:
+        exog_cols = self.config.get("exog_columns") or []
+        if isinstance(exog_cols, str):
+            exog_cols = [exog_cols]
+        reserved = [self.config.get("target_column"), *exog_cols]
+
+        repeated = set(df.columns[df.columns.duplicated()])
+
+        for col, dtype in zip(df.columns, df.dtypes, strict=True):
+            # A missing label (None, NaN, pd.NA) cannot be compared safely
+            if pd.api.types.is_scalar(col) and pd.isna(col):
+                continue
+            # "" means "no time column" to coerce_time_index
+            if col == "" or col in reserved or col in repeated:
+                continue
+
             # Check by name
-            if col.lower() in time_names:
+            if isinstance(col, str) and col.lower() in time_names:
                 return col
 
             # Check by type
-            if pd.api.types.is_datetime64_any_dtype(df[col]):
+            if pd.api.types.is_datetime64_any_dtype(dtype):
                 return col
 
         return None
+
+    def _use_detected_column(
+        self, df: pd.DataFrame, column: Any, freq: str | None
+    ) -> tuple[pd.DataFrame, list[str], str | None]:
+        """
+        Set an auto-detected column as the index, only if that is safe.
+
+        Unlike an explicit ``time_column``, a detected one must never fail the
+        load or lose data: on any problem the frame is returned unchanged.
+
+        Returns
+        -------
+        (df, warnings, freq)
+            ``freq`` is None when the requested frequency must not be applied.
+        """
+        try:
+            indexed, notes = coerce_time_index(df, column)
+            if indexed.index.hasnans:
+                raise ValueError("it has missing values")
+            # The int64 conversion wraps values it cannot hold, such as 1e20 or inf
+            if (
+                pd.api.types.is_integer_dtype(indexed.index)
+                and (indexed.index.to_numpy() != df[column].to_numpy()).any()
+            ):
+                raise ValueError("it has values outside the int64 range")
+            if indexed.index.has_duplicates:
+                raise ValueError("it has duplicate values")
+            if freq:
+                try:
+                    check_frequency_alignment(indexed.index.sort_values(), freq)
+                except ZeroDivisionError:
+                    raise ValueError(f"frequency {freq!r} has a zero step") from None
+        except (ValueError, TypeError, OverflowError, FloatingPointError) as e:
+            reason = str(e).rstrip(".")
+            message = (
+                f"Column {column!r} looks like a time column but was not used as the "
+                f"time index: {reason}. The original index and all columns were kept."
+            )
+            if freq:
+                message += f" Frequency {freq!r} was not applied."
+            return df, [message], None
+
+        notes.insert(
+            0,
+            f"Detected time column {column!r} and used it as the time index. "
+            "Set 'time_column' to choose a different one.",
+        )
+        # asfreq on a non-datetime index would replace the rows with NaN
+        if freq and not isinstance(indexed.index, pd.DatetimeIndex):
+            notes.append(f"Frequency {freq!r} was not applied to a non-datetime index.")
+            freq = None
+        elif freq:
+            try:
+                pd.tseries.frequencies.to_offset(freq)
+            except ValueError:
+                notes.append(f"Frequency {freq!r} is not valid and was not applied.")
+                freq = None
+        return indexed, notes, freq
 
     def validate(self, data: pd.DataFrame) -> tuple[bool, dict[str, Any]]:
         """Validate pandas DataFrame for time series forecasting."""
