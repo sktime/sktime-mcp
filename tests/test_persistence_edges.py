@@ -327,3 +327,15 @@ class TestSaveDataEdges:
         assert res["success"], res
         assert res["time_column"] is None
         assert "index" in res["note"].lower()
+
+
+@pytest.mark.parametrize("name", [None, "temperature", 0])
+def test_save_data_keeps_series_exog(register_handle, tmp_path, name):
+    index = pd.RangeIndex(2)
+    y = pd.Series([1, 2], index=index, name="value")
+    x = pd.Series([10, 20], index=index, name=name)
+    handle = register_handle("series_exog", y, x)
+    path = tmp_path / "series.csv"
+    result = save_data_tool(handle, str(path), format="csv")
+    assert result["success"], result
+    assert pd.read_csv(path)[str("exog" if name is None else name)].tolist() == [10, 20]
