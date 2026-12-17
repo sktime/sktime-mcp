@@ -220,3 +220,33 @@ def test_predict_var_preserves_multiindex_columns(cleanup_handles):
 
     stored = executor._data_handles[res["prediction_handle"]]["y"]
     assert list(stored.columns) == ["a_0", "b_0"]
+
+
+def test_predict_var_disambiguates_colliding_column_labels(cleanup_handles):
+    est_handles, data_handles = cleanup_handles
+    executor = get_executor()
+    idx = pd.period_range("2020-01", periods=24, freq="M")
+    df = pd.DataFrame(
+        {
+            0: [float(i) for i in range(1, 25)],
+            "0": [float(i * 100) for i in range(1, 25)],
+        },
+        index=idx,
+    )
+    executor._register_data_handle("dup_var_src", {"y": df, "X": None})
+    data_handles.append("dup_var_src")
+
+    est = instantiate_tool(spec="NaiveForecaster(sp=1)")["handle"]
+    est_handles.append(est)
+    assert fit_tool(estimator_handle=est, y_handle="dup_var_src")["success"]
+
+    res = predict_tool(estimator_handle=est, horizon=2, mode="predict_var")
+    assert res["success"], res
+    data_handles.append(res["prediction_handle"])
+
+    stored = executor._data_handles[res["prediction_handle"]]["y"]
+    assert list(stored.columns) == ["0_2", "0"]
+    assert len(set(stored.columns)) == 2
+    for row in res["predictions"].values():
+        assert list(row.keys()) == ["0_2", "0"]
+        assert row["0_2"] != row["0"]

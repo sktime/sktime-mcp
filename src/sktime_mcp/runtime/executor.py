@@ -1372,7 +1372,24 @@ class Executor:
                             ):
                                 predictions.columns = ["target"]
                             else:
-                                predictions.columns = [str(c) for c in predictions.columns]
+                                cols = list(predictions.columns)
+                                used = {c for c in cols if isinstance(c, str)}
+                                seen: set[str] = set()
+                                normalized: list[str] = []
+                                for c in cols:
+                                    if isinstance(c, str) and c not in seen:
+                                        label = c
+                                    else:
+                                        base = str(c)
+                                        label = base
+                                        suffix = 2
+                                        while label in used or label in seen:
+                                            label = f"{base}_{suffix}"
+                                            suffix += 1
+                                        used.add(label)
+                                    seen.add(label)
+                                    normalized.append(label)
+                                predictions.columns = normalized
                 else:
                     return {"success": False, "error": f"Unknown prediction mode: {mode}"}
 
