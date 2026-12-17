@@ -319,6 +319,9 @@ Returns a **new** handle; the input handle is unchanged.
 | `to_mtype` | string | — | — | *(convert, required)* Target mtype, e.g. `pd.DataFrame`, `pd.Series`, `np.ndarray`. |
 
 `action="format"` also fills index gaps and reports what it did in `changes_applied`.
+When `fill_missing` is enabled, the target and exogenous data are filled
+separately. For panel and hierarchical data, values are filled within each
+series.
 
 ### `save_data`
 

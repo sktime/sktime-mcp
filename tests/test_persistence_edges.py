@@ -327,3 +327,23 @@ class TestSaveDataEdges:
         assert res["success"], res
         assert res["time_column"] is None
         assert "index" in res["note"].lower()
+
+
+def test_format_fills_exog_without_copying_between_instances(register_handle):
+    index = pd.MultiIndex.from_product([["a", "b", "c"], range(2)])
+    y = pd.DataFrame({"target": [1, 2, 3, 4, 5, 6]}, index=index)
+    x = pd.DataFrame({"feature": [1.0, None, None, 5.0, None, None]}, index=index)
+    handle = register_handle("panel_with_exog", y, x)
+    executor = get_executor()
+    result = executor.format_data_handle(handle, auto_infer_freq=False)
+    assert result["success"], result
+    formatted = result["data_handle"]
+    try:
+        data = executor._data_handles[formatted]
+        pd.testing.assert_frame_equal(data["y"], y)
+        assert data["X"].loc["a", "feature"].tolist() == [1.0, 1.0]
+        assert data["X"].loc["b", "feature"].tolist() == [5.0, 5.0]
+        assert data["X"].loc["c", "feature"].isna().all()
+        assert result["changes_made"]["missing_filled"] == 2
+    finally:
+        executor._data_handles.pop(formatted, None)
