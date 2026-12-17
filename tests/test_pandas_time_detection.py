@@ -4,6 +4,7 @@
 DataFrame satisfies, so a ``date`` column was never picked up.
 """
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -183,6 +184,16 @@ def test_out_of_range_time_keeps_data_and_warns(times):
 
     pd.testing.assert_frame_equal(df, data)
     assert any("outside the int64 range" in w for w in warnings)
+
+
+def test_out_of_range_time_with_strict_numpy_errors():
+    data = pd.DataFrame({"time": [1.0, 2.0, 3.0, 1e20], "y": VALUES})
+
+    with np.errstate(invalid="raise"):
+        df, warnings = _load(data)
+
+    pd.testing.assert_frame_equal(df, data)
+    assert any("not used as the time index" in w for w in warnings)
 
 
 def test_invalid_frequency_is_reported_and_not_applied():

@@ -203,7 +203,7 @@ class PandasAdapter(DataSourceAdapter):
                     check_frequency_alignment(indexed.index.sort_values(), freq)
                 except ZeroDivisionError:
                     raise ValueError(f"frequency {freq!r} has a zero step") from None
-        except (ValueError, TypeError, OverflowError) as e:
+        except (ValueError, TypeError, OverflowError, FloatingPointError) as e:
             reason = str(e).rstrip(".")
             message = (
                 f"Column {column!r} looks like a time column but was not used as the "
