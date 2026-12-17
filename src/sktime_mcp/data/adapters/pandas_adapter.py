@@ -190,6 +190,12 @@ class PandasAdapter(DataSourceAdapter):
             indexed, notes = coerce_time_index(df, column)
             if indexed.index.hasnans:
                 raise ValueError("it has missing values")
+            # The int64 conversion wraps values it cannot hold, such as 1e20 or inf
+            if (
+                pd.api.types.is_integer_dtype(indexed.index)
+                and (indexed.index.to_numpy() != df[column].to_numpy()).any()
+            ):
+                raise ValueError("it has values outside the int64 range")
             if indexed.index.has_duplicates:
                 raise ValueError("it has duplicate values")
             if freq:
@@ -216,6 +222,12 @@ class PandasAdapter(DataSourceAdapter):
         if freq and not isinstance(indexed.index, pd.DatetimeIndex):
             notes.append(f"Frequency {freq!r} was not applied to a non-datetime index.")
             freq = None
+        elif freq:
+            try:
+                pd.tseries.frequencies.to_offset(freq)
+            except ValueError:
+                notes.append(f"Frequency {freq!r} is not valid and was not applied.")
+                freq = None
         return indexed, notes, freq
 
     def validate(self, data: pd.DataFrame) -> tuple[bool, dict[str, Any]]:

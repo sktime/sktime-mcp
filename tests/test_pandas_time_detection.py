@@ -168,6 +168,50 @@ def test_zero_step_frequency_keeps_data_and_warns(freq):
 
 
 @pytest.mark.parametrize(
+    "times",
+    [
+        [1.0, 2.0, 3.0, 1e20],
+        [1.0, 2.0, 3.0, float("inf")],
+        pd.array([1, 2, 3, 2**63 + 1], dtype="uint64"),
+    ],
+    ids=["large-float", "inf", "uint64"],
+)
+def test_out_of_range_time_keeps_data_and_warns(times):
+    data = pd.DataFrame({"time": times, "y": VALUES})
+
+    df, warnings = _load(data)
+
+    pd.testing.assert_frame_equal(df, data)
+    assert any("outside the int64 range" in w for w in warnings)
+
+
+def test_invalid_frequency_is_reported_and_not_applied():
+    df, warnings = _load({"date": DATES, "y": VALUES}, frequency="not-a-frequency")
+
+    _assert_dates_detected(df, warnings, "date")
+    assert "Frequency 'not-a-frequency' is not valid and was not applied." in warnings
+
+
+def test_valid_frequency_is_still_applied():
+    df, warnings = _load({"date": DATES, "y": VALUES}, frequency="D")
+
+    _assert_dates_detected(df, warnings, "date")
+    assert df.index.freqstr == "D"
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "times", [[2018, 2019, 2020, 2021], [2018.0, 2019.0, 2020.0, 2021.0]], ids=["int", "float"]
+)
+def test_whole_number_time_column_is_detected(times):
+    df, warnings = _load({"time": times, "y": VALUES})
+
+    assert list(df.index) == [2018, 2019, 2020, 2021]
+    assert pd.api.types.is_integer_dtype(df.index)
+    assert any("Detected time column 'time'" in w for w in warnings)
+
+
+@pytest.mark.parametrize(
     "index",
     [
         pd.date_range("2021-01-01", periods=4, freq="D"),
