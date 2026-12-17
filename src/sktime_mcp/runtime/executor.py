@@ -2255,7 +2255,7 @@ class Executor:
             def fill_series(data: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
                 if not data.isna().any(axis=None):
                     return data
-                if isinstance(data.index, pd.MultiIndex):
+                if isinstance(data.index, pd.MultiIndex) and data.index.nlevels > 1:
                     levels = list(range(data.index.nlevels - 1))
                     grouped = data.groupby(level=levels, sort=False, dropna=False)
                     filled = grouped.transform(lambda group: group.ffill().bfill())
