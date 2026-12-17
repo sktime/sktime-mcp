@@ -336,3 +336,17 @@ class TestSaveData:
     def test_save_unknown_handle(self):
         result = save_data_tool("data_nonexistent", path="/tmp/out.csv")
         assert not result["success"]
+
+
+def test_inspect_preserves_falsey_series_name(monkeypatch):
+    import sktime_mcp.tools.inspect_data as mod
+
+    executor, handle = _make_executor_with_data()
+    entry = executor._data_handles[handle]
+    entry["y"] = pd.Series([1.0, 2.0, 3.0], name=0)
+    monkeypatch.setattr(mod, "get_executor", lambda: executor)
+
+    result = inspect_data_tool(handle)
+    assert result["success"], result
+    assert result["columns"] == [0]
+    assert result["dtypes"] == {"0": "float64"}

@@ -84,7 +84,7 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
         if isinstance(y, pd.DataFrame):
             columns = list(y.columns)
         elif isinstance(y, pd.Series):
-            columns = [y.name if y.name else "target"]
+            columns = [y.name if y.name is not None else "target"]
         else:
             columns = metadata.get("feature_names", [])
 
@@ -96,7 +96,7 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
         if isinstance(y, pd.DataFrame):
             dtypes = {str(col): str(dtype) for col, dtype in y.dtypes.items()}
         elif isinstance(y, pd.Series):
-            dtypes = {y.name if y.name else "target": str(y.dtype)}
+            dtypes = {str(y.name) if y.name is not None else "target": str(y.dtype)}
         else:
             dtypes = {}
         if X is not None and isinstance(X, pd.DataFrame):
