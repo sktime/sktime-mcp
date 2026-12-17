@@ -272,6 +272,15 @@ Supported `config.type` values:
 | `sql` | connection and query keys, `time_column`, `target_column` |
 | `url` | `path`/URL, `time_column`, `target_column` |
 
+For the `pandas` type, if `time_column` is omitted and `data` has the default
+`0..n-1` index, a time column is detected: the first column named `date`, `time`,
+`datetime`, `timestamp`, `ds` or `period` (any case), or with a datetime dtype.
+`target_column` and `exog_columns` are never picked. The response's
+`validation.warnings` names the detected column. If its values cannot be used
+(unparseable, missing, duplicated, or off the requested `frequency` grid), the
+data is loaded with its original index and a warning says why. Inputs that
+already have another index are left unchanged.
+
 ```json
 {
   "type": "file",

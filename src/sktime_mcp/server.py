@@ -843,7 +843,8 @@ def get_tools() -> list[Tool]:
                 "2. ALWAYS specify 'target_column' if the user mentions a specific variable. "
                 "3. The first column is used as target by default — if that's a date column, "
                 "specify target_column explicitly. "
-                "4. For non-standard date formats, omit 'time_column' to use an integer index."
+                "4. If 'time_column' is omitted, 'pandas' data may have a date/time column "
+                "detected automatically; check the returned warnings."
             ),
             inputSchema={
                 "type": "object",
