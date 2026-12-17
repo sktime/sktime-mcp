@@ -37,9 +37,10 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
         - ``"mtype"`` (str) -- The format mtype (e.g. 'pd.Series', 'pd.DataFrame').
         - ``"scitype"`` (str) -- The sktime scientific type (e.g. 'Series', 'Panel').
         - ``"shape"`` (list of int) -- Shape list: [rows, columns] or [rows].
-        - ``"columns"`` (list of str) -- Names of all variables (including exogenous features if
-          present).
-        - ``"dtypes"`` (dict) -- Mapping of column names to string names of their data types.
+        - ``"columns"`` (list) -- Target column labels with their original types, plus
+          names of any exogenous features prefixed with ``"X:"``.
+        - ``"dtypes"`` (dict of str to str) -- Data types keyed by the string form of
+          each column label. For example, look up the dtype for column ``0`` using ``"0"``.
         - ``"index_names"`` (list of str) -- List of names of the index levels.
         - ``"freq"`` (str or None) -- Inferred or declared frequency of the time index.
         - ``"cutoff"`` (str or None) -- Cutoff timestamp/integer index indicating the end of the
@@ -84,7 +85,7 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
         if isinstance(y, pd.DataFrame):
             columns = list(y.columns)
         elif isinstance(y, pd.Series):
-            columns = [y.name if y.name else "target"]
+            columns = [y.name if y.name is not None else "target"]
         else:
             columns = metadata.get("feature_names", [])
 
@@ -96,7 +97,7 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
         if isinstance(y, pd.DataFrame):
             dtypes = {str(col): str(dtype) for col, dtype in y.dtypes.items()}
         elif isinstance(y, pd.Series):
-            dtypes = {y.name if y.name else "target": str(y.dtype)}
+            dtypes = {str(y.name) if y.name is not None else "target": str(y.dtype)}
         else:
             dtypes = {}
         if X is not None and isinstance(X, pd.DataFrame):
