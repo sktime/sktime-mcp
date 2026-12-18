@@ -1105,6 +1105,13 @@ def get_tools() -> list[Tool]:
                         "enum": ["png", "svg", "webp"],
                         "default": "png",
                     },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": (
+                            "If true, overwrite an existing file at 'path' (default: false)."
+                        ),
+                        "default": False,
+                    },
                 },
                 "required": ["data_handles"],
             },
@@ -1475,6 +1482,7 @@ async def call_tool(ctx: ServerRequestContext, params: CallToolRequestParams) ->
                 x_label=arguments.get("x_label"),
                 y_label=arguments.get("y_label"),
                 image_format=arguments.get("image_format", "png"),
+                overwrite=arguments.get("overwrite", False),
             )
 
         # -- Export / Persistence --------------------------------------------

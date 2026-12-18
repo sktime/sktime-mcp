@@ -360,14 +360,15 @@ and SVG plots as a base64 string in `image_base64`.
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
 | `data_handles` | array of string | ✅ | — | Handles to plot, e.g. the train/test handles from `split_data` and the `prediction_handle` from `predict`. |
-| `labels` | array of string | — | — | Legend label per handle. |
+| `labels` | array of string | — | — | Legend label per handle (emits `warnings` if padded or truncated). |
 | `title` | string | — | — | Plot title. |
-| `path` | string | — | — | Save location, e.g. `/tmp/plot.png`. Omit to get the plot back inline. |
+| `path` | string | — | — | Save location, e.g. `/tmp/plot.png` (`~` expanded; missing parent dirs created). Omit to get the plot back inline. |
 | `figsize` | array | — | `[12, 6]` | `[width, height]` in inches. |
 | `dpi` | integer | — | `150` | Resolution. |
 | `markers` | string or array | — | — | Marker style(s), e.g. `"o"` or `[".", "x"]`. |
 | `x_label` / `y_label` | string | — | — | Axis labels. |
 | `image_format` | string | — | `png` | `png`, `svg`, or `webp`. |
+| `overwrite` | boolean | — | `false` | Overwrite an existing file at `path`. |
 
 ---
 

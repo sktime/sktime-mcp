@@ -6,11 +6,14 @@ returning the result as a saved file or a base64-encoded image string.
 """
 
 import base64
+import contextlib
 import io
 import logging
 import math
+import os
 from collections.abc import Sequence
 from numbers import Real
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -140,6 +143,7 @@ def plot_series_tool(
     x_label: str | None = None,
     y_label: str | None = None,
     image_format: str = "png",
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Plot one or more time series natively.
 
@@ -149,11 +153,13 @@ def plot_series_tool(
         List of data handle IDs to plot (e.g. train, test, forecasts).
     labels : list of str, optional
         Labels for each series. If the count does not match the number
-        of data handles, it is silently padded or truncated.
+        of data handles, labels are padded or truncated and a warning is
+        included in ``warnings``.
     title : str, optional
         Title of the plot.
     path : str, optional
-        Path to save the plot. If not provided, returns base64 encoded image.
+        Path to save the plot (supports ``~`` expansion and creates missing
+        parent directories). If not provided, returns base64 encoded image.
     figsize : list of float, optional
         Figure size as ``[width, height]`` in inches. Default ``[12, 6]``.
     dpi : int, optional
@@ -167,13 +173,16 @@ def plot_series_tool(
         Custom label for the y-axis.
     image_format : str, optional
         Image output format: ``"png"`` (default), ``"svg"``, or ``"webp"``.
+    overwrite : bool, optional
+        If True, overwrite an existing file at ``path``. Default False.
 
     Returns
     -------
     dict
         Dictionary containing success status, path or base64 string,
-        and plot metadata (``n_series``, ``labels_used``, ``figsize``,
-        ``dpi``).
+        plot metadata (``n_series``, ``labels_used``, ``figsize``,
+        ``dpi``), ``overwritten`` (when ``path`` is given), and optional
+        ``warnings``.
     """
     # --- validate image format ---------------------------------------------
     fmt = image_format.lower()
@@ -219,6 +228,46 @@ def plot_series_tool(
             "error": figsize_error,
         }
 
+    abs_path: Path | None = None
+    existed = False
+    if path is not None:
+        if not isinstance(path, str) or not path.strip():
+            return {
+                "success": False,
+                "error": "Invalid path: path must be a non-empty string.",
+            }
+        path_seps = tuple(s for s in (os.sep, os.altsep, "/") if s)
+        if path.endswith(path_seps):
+            return {
+                "success": False,
+                "error": f"Path is a directory: '{path}'. Specify a file path.",
+                "path": path,
+            }
+        try:
+            abs_path = Path(path).expanduser().resolve()
+            is_dir = abs_path.is_dir()
+            existed = abs_path.exists()
+        except (RuntimeError, OSError, ValueError) as exc:
+            return {
+                "success": False,
+                "error": f"Invalid path '{path}': {exc}",
+            }
+        if is_dir:
+            return {
+                "success": False,
+                "error": f"Path is a directory: '{abs_path}'. Specify a file path.",
+                "path": str(abs_path),
+            }
+        if existed and not overwrite:
+            return {
+                "success": False,
+                "error": (
+                    f"File already exists: '{abs_path}'. "
+                    "Pass overwrite=true to replace it, or choose a different path."
+                ),
+                "path": str(abs_path),
+            }
+
     executor = get_executor()
 
     # --- resolve data handles -----------------------------------------------
@@ -247,7 +296,21 @@ def plot_series_tool(
     before_figs = set(plt.get_fignums())
     try:
         series_to_plot = _coerce_indices(series_to_plot)
-        labels = _reconcile_labels(labels, len(series_to_plot))
+        warnings_list: list[str] = []
+        n_series = len(series_to_plot)
+        if labels is not None:
+            if len(labels) > n_series:
+                dropped = labels[n_series:]
+                warnings_list.append(
+                    f"Received {len(labels)} labels for {n_series} series; "
+                    f"truncated extra labels: {dropped}."
+                )
+            elif len(labels) < n_series:
+                warnings_list.append(
+                    f"Received {len(labels)} labels for {n_series} series; "
+                    "padded remaining series with default labels."
+                )
+        labels = _reconcile_labels(labels, n_series)
 
         effective_dpi = dpi if dpi else _DEFAULT_DPI
 
@@ -282,10 +345,44 @@ def plot_series_tool(
             "dpi": effective_dpi,
             "image_format": fmt,
         }
+        if warnings_list:
+            result["warnings"] = warnings_list
 
-        if path:
-            fig.savefig(path, format=fmt, bbox_inches="tight", dpi=effective_dpi)
-            result["path"] = path
+        if abs_path is not None:
+            abs_path.parent.mkdir(parents=True, exist_ok=True)
+            if overwrite:
+                fig.savefig(abs_path, format=fmt, bbox_inches="tight", dpi=effective_dpi)
+            else:
+                created = False
+                try:
+                    with abs_path.open("xb") as fh:
+                        created = True
+                        fig.savefig(
+                            fh,
+                            format=fmt,
+                            bbox_inches="tight",
+                            dpi=effective_dpi,
+                        )
+                except FileExistsError:
+                    if created:
+                        with contextlib.suppress(OSError):
+                            abs_path.unlink(missing_ok=True)
+                        raise
+                    return {
+                        "success": False,
+                        "error": (
+                            f"File already exists: '{abs_path}'. "
+                            "Pass overwrite=true to replace it, or choose a different path."
+                        ),
+                        "path": str(abs_path),
+                    }
+                except Exception:
+                    if created:
+                        with contextlib.suppress(OSError):
+                            abs_path.unlink(missing_ok=True)
+                    raise
+            result["path"] = str(abs_path)
+            result["overwritten"] = False if not overwrite else existed
         else:
             buf = io.BytesIO()
             fig.savefig(buf, format=fmt, bbox_inches="tight", dpi=effective_dpi)
