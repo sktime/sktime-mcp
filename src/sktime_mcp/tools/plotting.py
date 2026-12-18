@@ -6,9 +6,11 @@ returning the result as a saved file or a base64-encoded image string.
 """
 
 import base64
+import contextlib
 import io
 import logging
 import math
+import os
 from collections.abc import Sequence
 from numbers import Real
 from pathlib import Path
@@ -234,14 +236,28 @@ def plot_series_tool(
                 "success": False,
                 "error": "Invalid path: path must be a non-empty string.",
             }
-        abs_path = Path(path).expanduser().resolve()
-        if abs_path.is_dir():
+        path_seps = tuple(s for s in (os.sep, os.altsep, "/") if s)
+        if path.endswith(path_seps):
+            return {
+                "success": False,
+                "error": f"Path is a directory: '{path}'. Specify a file path.",
+                "path": path,
+            }
+        try:
+            abs_path = Path(path).expanduser().resolve()
+            is_dir = abs_path.is_dir()
+            existed = abs_path.exists()
+        except (RuntimeError, OSError, ValueError) as exc:
+            return {
+                "success": False,
+                "error": f"Invalid path '{path}': {exc}",
+            }
+        if is_dir:
             return {
                 "success": False,
                 "error": f"Path is a directory: '{abs_path}'. Specify a file path.",
                 "path": str(abs_path),
             }
-        existed = abs_path.exists()
         if existed and not overwrite:
             return {
                 "success": False,
@@ -334,9 +350,39 @@ def plot_series_tool(
 
         if abs_path is not None:
             abs_path.parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(abs_path, format=fmt, bbox_inches="tight", dpi=effective_dpi)
+            if overwrite:
+                fig.savefig(abs_path, format=fmt, bbox_inches="tight", dpi=effective_dpi)
+            else:
+                created = False
+                try:
+                    with abs_path.open("xb") as fh:
+                        created = True
+                        fig.savefig(
+                            fh,
+                            format=fmt,
+                            bbox_inches="tight",
+                            dpi=effective_dpi,
+                        )
+                except FileExistsError:
+                    if created:
+                        with contextlib.suppress(OSError):
+                            abs_path.unlink(missing_ok=True)
+                        raise
+                    return {
+                        "success": False,
+                        "error": (
+                            f"File already exists: '{abs_path}'. "
+                            "Pass overwrite=true to replace it, or choose a different path."
+                        ),
+                        "path": str(abs_path),
+                    }
+                except Exception:
+                    if created:
+                        with contextlib.suppress(OSError):
+                            abs_path.unlink(missing_ok=True)
+                    raise
             result["path"] = str(abs_path)
-            result["overwritten"] = existed
+            result["overwritten"] = False if not overwrite else existed
         else:
             buf = io.BytesIO()
             fig.savefig(buf, format=fmt, bbox_inches="tight", dpi=effective_dpi)

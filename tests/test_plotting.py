@@ -258,13 +258,15 @@ class TestPlotSeriesTool:
             raise OSError("disk full")
 
         monkeypatch.setattr(Figure, "savefig", _fail_savefig)
+        err_path = tmp_path / "err_plot.png"
         err_result = plot_series_tool(
             data_handles=["s1"],
             figsize=[8, 4],
-            path=str(tmp_path / "err_plot.png"),
+            path=str(err_path),
         )
         assert err_result["success"] is False
         assert "disk full" in err_result["error"]
+        assert not err_path.exists()
         assert plt.get_fignums() == []
 
     def test_save_expands_tilde_and_creates_parent_dirs(self, tmp_path, monkeypatch):
@@ -344,4 +346,60 @@ class TestPlotSeriesTool:
         dir_res = plot_series_tool(data_handles=["s1"], path=str(tmp_path))
         assert dir_res["success"] is False
         assert "directory" in dir_res["error"]
+        assert plt.get_fignums() == []
+
+    def test_save_rejects_unknown_user_path(self):
+        """Unknown-user paths return a structured error without uncaught RuntimeError."""
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        _register_series("s1", _make_airline_like())
+
+        unknown_user_res = plot_series_tool(
+            data_handles=["s1"],
+            path="~__nonexistent_user__/plot.png",
+        )
+        assert unknown_user_res["success"] is False
+        assert "Invalid path" in unknown_user_res["error"]
+        assert plt.get_fignums() == []
+
+    def test_save_rejects_trailing_separator_path(self, tmp_path):
+        """Nonexistent paths ending with a directory separator are rejected cleanly."""
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        _register_series("s1", _make_airline_like())
+
+        trailing_dir = tmp_path / "newdir"
+        trailing_res = plot_series_tool(
+            data_handles=["s1"],
+            path=f"{trailing_dir}/",
+        )
+        assert trailing_res["success"] is False
+        assert "Specify a file path" in trailing_res["error"]
+        assert not trailing_dir.exists()
+        assert plt.get_fignums() == []
+
+    def test_save_refuses_intervening_file_race_when_overwrite_false(self, tmp_path, monkeypatch):
+        """Exclusive create blocks an intervening file even if exists() returned False."""
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        _register_series("s1", _make_airline_like())
+        out_path = tmp_path / "raced.png"
+        out_path.write_bytes(b"concurrent-bytes")
+        target_resolved = out_path.resolve()
+        orig_exists = Path.exists
+
+        def _fake_exists(self):
+            if self == target_resolved:
+                return False
+            return orig_exists(self)
+
+        monkeypatch.setattr(Path, "exists", _fake_exists)
+
+        raced = plot_series_tool(data_handles=["s1"], path=str(out_path))
+        assert raced["success"] is False
+        assert "already exists" in raced["error"]
+        assert out_path.read_bytes() == b"concurrent-bytes"
         assert plt.get_fignums() == []
