@@ -924,8 +924,8 @@ def get_tools() -> list[Tool]:
                 "(use test_size or fh). For supervised panel data (feature panel + labels) "
                 "split by instance using test_size, keeping labels aligned and preserving "
                 "unequal series lengths. Returns train_handle, test_handle, cutoff, "
-                "train_size, n_test, and split_type (plus train/test instances and rows "
-                "for instance splits)."
+                "train_size, and n_test. Panel splits also return split_type; instance "
+                "splits additionally return train/test instances and rows."
             ),
             inputSchema={
                 "type": "object",
@@ -1024,8 +1024,8 @@ def get_tools() -> list[Tool]:
                 "Creates parent directories as needed. Supported formats: csv (default), "
                 "parquet, json (records orient). csv/json write every index level as a "
                 "column (time_column is the last level, instance_columns the earlier "
-                "levels). Pass those back with instance_columns/target_column/ "
-                "exog_columns to load_data_source to reload the panel with its levels. "
+                "levels). Pass those back with instance_columns/target_column and reuse "
+                "the original exog_columns list to reload the panel with its levels. "
                 "parquet keeps the index in the file; reload it without instance/time keys."
             ),
             inputSchema={

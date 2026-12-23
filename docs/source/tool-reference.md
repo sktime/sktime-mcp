@@ -352,8 +352,9 @@ aligned and preserving unequal series lengths; `fh` is rejected for them.
 | `fh` | int or list | — | Integer: hold out that many final steps. List: holds out `max(fh)` steps — `fh=[1,5,10]` reserves 10. Mutually exclusive with `test_size`. |
 | `random_state` | integer | — | Seed for supervised-panel instance splits (default `0`). |
 
-Returns `train_handle`, `test_handle`, `cutoff`, `train_size`, `n_test`, and
-`split_type` (`instance` or `panel_temporal`). Instance splits also return
+Returns `train_handle`, `test_handle`, `cutoff`, `train_size`, and `n_test`.
+Panel splits also return `split_type` (`instance` or `panel_temporal`);
+instance splits also return
 `train_instances`, `test_instances`, `train_rows`, `test_rows` and instance
 counts. Both split handles keep the full index levels and `y`/`X` alignment.
 
@@ -393,13 +394,15 @@ Writing to `out.parquet` with the default `format` produces a CSV.
 
 CSV and JSON write every index level as a column. The response reports
 `time_column` (the last level) and `instance_columns` (the earlier levels, empty
-for single-series data); pass them back with `target_column`/`exog_columns` as
-`load_data_source`'s `instance_columns`/`time_column` to reload a panel with its
-levels. For supervised panels the per-instance labels are written as the data
+for single-series data); pass them back with `target_column` and reuse the
+original `exog_columns` list as `load_data_source`'s `instance_columns`/
+`time_column` to reload a panel with its levels. For supervised panels the
+per-instance labels are written as the data
 column reported in `target_column`. A single-series MultiIndex also lists all
 levels in `index_columns`. Parquet keeps the index in the file itself
 (`time_column`/`instance_columns` empty/null) and is reloaded without key
-arguments (still pass `target_column`/`exog_columns` for supervised data).
+arguments (still pass `target_column` and the original `exog_columns` for
+supervised data).
 
 ### `release_data_handle`
 

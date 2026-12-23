@@ -894,7 +894,7 @@ from continuous labels) and a regressor such as
 `mse`, `rmse` and `r2` and instance-indexed predictions. These are held-out
 fold scores, not fit-and-predict accuracy on training data. Persist supervised
 panels with `save_data` and reload with the returned `instance_columns`,
-`time_column`, `target_column` and `exog_columns`.
+`time_column`, `target_column`, and the original `exog_columns` list.
 
 
 ## 5. Current Limitations

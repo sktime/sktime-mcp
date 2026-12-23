@@ -178,6 +178,12 @@ def _split_panel_temporal(
         return {"success": False, "error": "Panel target has no time index level."}
     n_levels = y.index.nlevels
     positions = pd.DataFrame({"_pos": np.arange(len(y))}, index=y.index)
+    instance_frame = y.index.to_frame(index=False).iloc[:, :-1]
+    if instance_frame.isna().any().any():
+        return {
+            "success": False,
+            "error": "Panel target contains missing instance keys.",
+        }
     groups = positions.groupby(level=list(range(n_levels - 1)), sort=False)["_pos"].apply(
         lambda s: s.to_numpy()
     )

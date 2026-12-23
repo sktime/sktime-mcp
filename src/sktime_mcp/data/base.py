@@ -185,6 +185,11 @@ def coerce_panel_index(
     else:
         df = df.set_index(keys)
 
+    if isinstance(df.index, pd.MultiIndex):
+        instance_frame = df.index.to_frame(index=False).iloc[:, :-1]
+        if instance_frame.isna().any().any():
+            raise ValueError("Instance keys must not contain missing values.")
+
     if not parse_time or time_col is None:
         return df, []
 
@@ -398,7 +403,9 @@ class DataSourceAdapter(ABC):
             target_name = target_cols[0]
             series = data[target_name]
             instance_levels = list(range(data.index.nlevels - 1))
-            grouped = series.groupby(level=instance_levels, sort=False)
+            grouped = series.groupby(
+                level=instance_levels, sort=False, observed=True
+            )
             counts = grouped.count()
             consistent = (grouped.nunique(dropna=True) <= 1).all()
             has_labels = bool((counts > 0).all())

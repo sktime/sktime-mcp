@@ -104,6 +104,8 @@ def _is_label_vector(obj: Any, n: int) -> bool:
     """True for a 1-D array/Series with one target per panel instance."""
     if isinstance(obj, pd.Series):
         return len(obj) == n
+    if isinstance(obj, pd.DataFrame):
+        return obj.shape == (n, 1)
     return hasattr(obj, "ndim") and getattr(obj, "ndim", 0) == 1 and len(obj) == n
 
 
@@ -134,6 +136,29 @@ def _panel_row_instances(panel: Any) -> pd.Index:
     if isinstance(panel, pd.DataFrame):
         return panel.index
     return pd.RangeIndex(len(panel))
+
+
+def _normalize_supervised_inputs(X: Any, y: Any | None = None) -> tuple[Any, Any | None]:
+    """Collapse composite instance levels to one reversible estimator-facing level."""
+    if not isinstance(X, pd.DataFrame) or not isinstance(X.index, pd.MultiIndex):
+        return X, y
+    if X.index.nlevels <= 2:
+        return X, y
+
+    instance_keys = list(X.index.droplevel(-1))
+    instance_index = pd.Index(instance_keys, tupleize_cols=False)
+    normalized_index = pd.MultiIndex.from_arrays(
+        [instance_index, X.index.get_level_values(-1)],
+        names=["instance", X.index.names[-1]],
+    )
+    X_normalized = X.copy()
+    X_normalized.index = normalized_index
+
+    y_normalized = y
+    if isinstance(y, (pd.Series, pd.DataFrame)) and isinstance(y.index, pd.MultiIndex):
+        y_normalized = y.copy()
+        y_normalized.index = pd.Index(list(y.index), tupleize_cols=False)
+    return X_normalized, y_normalized
 
 
 def _is_supervised_panel_info(data_info: dict[str, Any]) -> bool:
@@ -682,6 +707,12 @@ def _run_evaluate(
 def _align_panel_labels(y: Any, X: Any) -> pd.Series:
     """Align per-instance labels to the feature panel's instance index."""
     instances = _panel_instance_index(X)
+    if isinstance(y, pd.DataFrame):
+        if y.shape[1] != 1:
+            raise ValueError(
+                f"Target labels must be one-dimensional, got {y.shape[1]} columns."
+            )
+        y = y.iloc[:, 0]
     if isinstance(y, pd.Series):
         if len(y) != len(instances):
             raise ValueError(
@@ -850,6 +881,8 @@ def _run_evaluate_panel(
         X_test = _panel_subset(X, test_instances)
         y_train = pd.Series(labels.to_numpy()[train_pos], index=train_instances, name=labels.name)
         y_test = pd.Series(labels.to_numpy()[test_pos], index=test_instances, name=labels.name)
+        X_train, y_train = _normalize_supervised_inputs(X_train, y_train)
+        X_test, _ = _normalize_supervised_inputs(X_test)
         fold_estimator.fit(X_train, y_train)
         pred = fold_estimator.predict(X_test)
         pred_series = _index_supervised_predictions(pred, X_test)
@@ -1476,7 +1509,8 @@ class Executor:
         try:
             if is_classifier_or_regressor:
                 # With decoupled X and y handles, X is features and y is labels
-                instance.fit(X, y)
+                X_fit, y_fit = _normalize_supervised_inputs(X, y)
+                instance.fit(X_fit, y_fit)
             elif is_transformer:
                 if X is not None:
                     instance.fit(y, X)
@@ -1622,11 +1656,12 @@ class Executor:
                             "X_handle or X_dataset (e.g. the test handle from split_data)."
                         ),
                     }
+                X_predict, _ = _normalize_supervised_inputs(X)
                 if mode == "predict":
-                    predictions = instance.predict(X)
-                    predictions = _index_supervised_predictions(predictions, X)
+                    predictions = instance.predict(X_predict)
+                    predictions = _index_supervised_predictions(predictions, X_predict)
                 elif mode == "predict_proba":
-                    predictions = instance.predict_proba(X)
+                    predictions = instance.predict_proba(X_predict)
                 else:
                     return {"success": False, "error": f"Mode {mode} not supported for {obj_type}"}
             elif is_transformer:
@@ -2575,10 +2610,18 @@ class Executor:
         original_frequency = data_info["metadata"].get("frequency")
 
         # 1. Remove duplicates
-        if remove_duplicates and y.index.duplicated().any():
-            n_duplicates = int(y.index.duplicated().sum())
-            y = y[~y.index.duplicated(keep="first")]
-            if X is not None:
+        supervised = _is_supervised_panel_info({"y": y, "X": X})
+        if remove_duplicates:
+            y_duplicates = y.index.duplicated()
+            n_duplicates = int(y_duplicates.sum())
+            if y_duplicates.any():
+                y = y[~y_duplicates]
+            if supervised and X is not None:
+                x_duplicates = X.index.duplicated()
+                n_duplicates += int(x_duplicates.sum())
+                if x_duplicates.any():
+                    X = X[~x_duplicates]
+            elif X is not None and y_duplicates.any():
                 X = X[~X.index.duplicated(keep="first")]
             changes_made["duplicates_removed"] = n_duplicates
 
@@ -2651,13 +2694,27 @@ class Executor:
                 )
 
         # 4. Fill missing values
-        if fill_missing and y.isna().any(axis=None):
-            n_missing = (
-                int(y.isna().sum().sum()) if isinstance(y, pd.DataFrame) else int(y.isna().sum())
-            )
-            y = y.ffill().bfill()
-            if X is not None:
-                X = X.ffill().bfill()
+        if fill_missing:
+            n_missing = 0
+            if y.isna().any(axis=None):
+                n_missing += (
+                    int(y.isna().sum().sum())
+                    if isinstance(y, pd.DataFrame)
+                    else int(y.isna().sum())
+                )
+                y = y.ffill().bfill()
+            if X is not None and X.isna().any(axis=None):
+                n_missing += int(X.isna().sum().sum())
+                if isinstance(X.index, pd.MultiIndex):
+                    instance_levels = list(range(X.index.nlevels - 1))
+                    X = X.groupby(
+                        level=instance_levels,
+                        sort=False,
+                        observed=True,
+                        dropna=False,
+                    ).ffill().bfill()
+                else:
+                    X = X.ffill().bfill()
             changes_made["missing_filled"] = n_missing
 
         # 5. Set frequency explicitly on index (reindex already did; ffill/bfill keep it)

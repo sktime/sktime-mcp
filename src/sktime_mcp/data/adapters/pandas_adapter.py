@@ -224,7 +224,9 @@ class PandasAdapter(DataSourceAdapter):
             and data.index.nlevels >= 2
         ):
             grouped = data[target_col].groupby(
-                level=list(range(data.index.nlevels - 1)), sort=False
+                level=list(range(data.index.nlevels - 1)),
+                sort=False,
+                observed=True,
             )
             supervised_labels = bool(
                 (grouped.nunique(dropna=True) <= 1).all() and (grouped.count() > 0).all()

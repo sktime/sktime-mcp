@@ -7,7 +7,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sktime_mcp.runtime.executor import Executor
+from sktime_mcp.runtime.executor import (
+    Executor,
+    _align_panel_labels,
+    _is_supervised_panel_info,
+)
 from sktime_mcp.tools.evaluate import evaluate_tool
 from sktime_mcp.tools.fit_predict import fit_tool, predict_tool
 from sktime_mcp.tools.inspect_data import inspect_data_tool
@@ -65,6 +69,23 @@ def _load_supervised(executor: Executor, task: str = "classification", unequal: 
     )
 
 
+def _composite_panel_rows() -> pd.DataFrame:
+    rows = []
+    for i in range(8):
+        for t in range(5):
+            rows.append(
+                {
+                    "region": f"r{i // 4}",
+                    "item": i,
+                    "time": pd.Timestamp("2020-01-01") + pd.Timedelta(days=t),
+                    "v1": float(i + t),
+                    "v2": float(t),
+                    "label": "A" if i % 2 == 0 else "B",
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 class TestPanelLoading:
     def test_supervised_panel_keeps_levels_and_label_vector(self):
         ex = Executor()
@@ -102,6 +123,22 @@ class TestPanelLoading:
         )
         assert not res["success"]
         assert "Instance column" in res["error"]
+
+    def test_missing_instance_key_errors(self):
+        ex = Executor()
+        df = _panel_rows("classification")
+        df.loc[0, "item"] = np.nan
+        res = ex.load_data_source(
+            {
+                "type": "pandas",
+                "data": df,
+                "instance_column": "item",
+                "time_column": "time",
+                "target_column": "label",
+            }
+        )
+        assert not res["success"]
+        assert "Instance keys" in res["error"]
 
     def test_target_and_exog_role_overlap_rejected(self):
         ex = Executor()
@@ -148,6 +185,17 @@ class TestPanelLoading:
         assert out["index_names"] == ["item", "time"]
         assert out["task"] == "classification"
         assert out["n_instances"] == 8
+
+    def test_one_column_dataframe_labels_align_by_values(self):
+        index = pd.MultiIndex.from_tuples(
+            [(0, 0), (0, 1), (1, 0), (1, 1)], names=["item", "time"]
+        )
+        X = pd.DataFrame({"v": [1.0, 2.0, 3.0, 4.0]}, index=index)
+        y = pd.DataFrame({"label": [10.0, 20.0]}, index=pd.Index([0, 1], name="item"))
+        assert _is_supervised_panel_info({"X": X, "y": y})
+        aligned = _align_panel_labels(y, X)
+        assert aligned.tolist() == [10.0, 20.0]
+        assert aligned.index.tolist() == [0, 1]
 
 
 class TestPanelSplitAndPersistence:
@@ -305,3 +353,71 @@ class TestPanelEvaluation:
         assert {"mae", "mse", "rmse", "r2"} <= set(result["metrics"])
         assert set(result["predictions"]) == {f"s{i}" for i in range(8)}
         assert all(isinstance(v, float) for v in result["metrics"].values())
+
+    def test_composite_instance_keys_fit_predict_and_evaluate(self, monkeypatch):
+        ex = Executor()
+        _patch_tools(monkeypatch, ex)
+        res = ex.load_data_source(
+            {
+                "type": "pandas",
+                "data": _composite_panel_rows(),
+                "instance_columns": ["region", "item"],
+                "time_column": "time",
+                "target_column": "label",
+                "exog_columns": ["v1", "v2"],
+                "task": "classification",
+            }
+        )
+        assert res["success"], res
+        split = split_data_tool(res["data_handle"], test_size=0.25, random_state=0)
+        assert split["success"], split
+        inst = instantiate_tool("KNeighborsTimeSeriesClassifier(n_neighbors=1)")
+        assert inst["success"], inst
+        fitted = fit_tool(inst["handle"], y_handle=split["train_handle"])
+        assert fitted["success"], fitted
+        predicted = predict_tool(inst["handle"], X_handle=split["test_handle"])
+        assert predicted["success"], predicted
+        assert set(predicted["predictions"]) == {
+            str(key) for key in ex._data_handles[split["test_handle"]]["y"].index
+        }
+
+        evaluated = evaluate_tool(inst["handle"], y=res["data_handle"], cv_folds=2)
+        assert evaluated["success"], evaluated
+        assert set(evaluated["predictions"]) == {
+            str(key) for key in ex._data_handles[res["data_handle"]]["y"].index
+        }
+
+
+class TestPanelFormatting:
+    def test_fill_missing_features_does_not_cross_instances(self, monkeypatch):
+        ex = Executor()
+        _patch_tools(monkeypatch, ex)
+        res = _load_supervised(ex)
+        handle = res["data_handle"]
+        X = ex._data_handles[handle]["X"].copy()
+        first_s1 = X.index[5]
+        second_s1 = X.index[6]
+        X.loc[first_s1, "v1"] = np.nan
+        ex._data_handles[handle]["X"] = X
+
+        formatted = ex.format_data_handle(
+            handle, auto_infer_freq=False, fill_missing=True, remove_duplicates=False
+        )
+        assert formatted["success"], formatted
+        out = ex._data_handles[formatted["data_handle"]]["X"]
+        assert out.loc[first_s1, "v1"] == out.loc[second_s1, "v1"]
+
+    def test_remove_duplicates_checks_feature_panel_independently(self, monkeypatch):
+        ex = Executor()
+        _patch_tools(monkeypatch, ex)
+        res = _load_supervised(ex)
+        handle = res["data_handle"]
+        X = ex._data_handles[handle]["X"]
+        ex._data_handles[handle]["X"] = pd.concat([X, X.iloc[[0]]])
+
+        formatted = ex.format_data_handle(
+            handle, auto_infer_freq=False, fill_missing=False, remove_duplicates=True
+        )
+        assert formatted["success"], formatted
+        assert formatted["changes_made"]["duplicates_removed"] == 1
+        assert len(ex._data_handles[formatted["data_handle"]]["X"]) == len(X)
