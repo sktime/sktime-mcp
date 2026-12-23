@@ -407,6 +407,25 @@ class TestPanelFormatting:
         out = ex._data_handles[formatted["data_handle"]]["X"]
         assert out.loc[first_s1, "v1"] == out.loc[second_s1, "v1"]
 
+    def test_all_missing_instance_stays_missing_before_valid_instance(self, monkeypatch):
+        ex = Executor()
+        _patch_tools(monkeypatch, ex)
+        res = _load_supervised(ex)
+        handle = res["data_handle"]
+        X = ex._data_handles[handle]["X"].copy()
+        s0_rows = X.index.get_level_values(0) == "s0"
+        s1_rows = X.index.get_level_values(0) == "s1"
+        X.loc[s0_rows, "v1"] = np.nan
+        ex._data_handles[handle]["X"] = X
+
+        formatted = ex.format_data_handle(
+            handle, auto_infer_freq=False, fill_missing=True, remove_duplicates=False
+        )
+        assert formatted["success"], formatted
+        out = ex._data_handles[formatted["data_handle"]]["X"]
+        assert out.loc[s0_rows, "v1"].isna().all()
+        assert out.loc[s1_rows, "v1"].notna().all()
+
     def test_remove_duplicates_checks_feature_panel_independently(self, monkeypatch):
         ex = Executor()
         _patch_tools(monkeypatch, ex)

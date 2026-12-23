@@ -2712,7 +2712,7 @@ class Executor:
                         sort=False,
                         observed=True,
                         dropna=False,
-                    ).ffill().bfill()
+                    ).transform(lambda part: part.ffill().bfill())
                 else:
                     X = X.ffill().bfill()
             changes_made["missing_filled"] = n_missing
