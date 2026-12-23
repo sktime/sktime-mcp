@@ -11,7 +11,12 @@ from typing import Any
 
 import pandas as pd
 
-from ..base import DataSourceAdapter, check_frequency_alignment, coerce_time_index
+from ..base import (
+    DataSourceAdapter,
+    check_frequency_alignment,
+    coerce_panel_index,
+    resolve_index_columns,
+)
 
 
 class FileAdapter(DataSourceAdapter):
@@ -79,27 +84,27 @@ class FileAdapter(DataSourceAdapter):
                 f"Unsupported format: {file_format}. Supported formats: csv, excel, parquet, json"
             )
 
-        # Set time index
-        time_col = self.config.get("time_column")
-        if time_col is not None and time_col not in df.columns:
-            available = ", ".join(repr(c) for c in df.columns)
-            raise ValueError(
-                f"Time column {time_col!r} not found in data. Available columns: [{available}]"
-            )
-        # Keep explicitly unparsed time columns unchanged; otherwise retain
-        # shared integer/timezone handling from the other data adapters.
+        # Set explicit instance/time keys (or legacy time_column=list).
         index_warnings = []
         if self.config.get("parse_dates", True) is not False:
-            df, index_warnings = coerce_time_index(df, time_col)
-        elif time_col is not None:
-            df = df.set_index(time_col)
+            df, index_warnings = coerce_panel_index(df, self.config)
+        else:
+            _inst, _time, keys = resolve_index_columns(self.config)
+            if keys:
+                missing = [c for c in keys if c not in df.columns]
+                if missing:
+                    raise ValueError(
+                        f"Index column(s) {missing!r} not found in data. "
+                        f"Available columns: [{', '.join(repr(c) for c in df.columns)}]"
+                    )
+                df = df.set_index(keys)
 
-        # Sort by time
+        # Sort by index levels
         df = df.sort_index()
 
-        # Set frequency if specified
+        # Set frequency only for a single time index; never reindex a panel globally.
         freq = self.config.get("frequency")
-        if freq:
+        if freq and not isinstance(df.index, pd.MultiIndex):
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
             check_frequency_alignment(df.index, freq)
@@ -113,9 +118,15 @@ class FileAdapter(DataSourceAdapter):
             from .pandas_adapter import _safe_infer_freq
 
             freq_str = str(df.index.freq) if df.index.freq else _safe_infer_freq(df.index)
+        elif isinstance(df.index, pd.MultiIndex):
+            freq_str = None
         else:
             freq_str = "Integer"
 
+        low, high = df.index.min(), df.index.max()
+        if isinstance(df.index, pd.MultiIndex):
+            low = df.index.get_level_values(-1).min()
+            high = df.index.get_level_values(-1).max()
         self._metadata = {
             "source": "file",
             "path": str(path.absolute()),
@@ -124,9 +135,15 @@ class FileAdapter(DataSourceAdapter):
             "rows": len(df),
             "columns": list(df.columns),
             "frequency": freq_str,
-            "start_date": str(df.index.min()),
-            "end_date": str(df.index.max()),
+            "start_date": str(low),
+            "end_date": str(high),
         }
+        if isinstance(df.index, pd.MultiIndex):
+            self._metadata["index_columns"] = list(df.index.names)
+            self._metadata["instance_columns"] = list(df.index.names[:-1])
+            self._metadata["time_column"] = df.index.names[-1]
+        elif df.index.name is not None:
+            self._metadata["time_column"] = df.index.name
         if index_warnings:
             self._metadata["validation"] = {"valid": True, "errors": [], "warnings": index_warnings}
 

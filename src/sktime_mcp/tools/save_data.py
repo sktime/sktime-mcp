@@ -8,9 +8,15 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.runtime.executor import (
+    _is_supervised_panel_info,
+    _panel_instance_index,
+    _panel_row_instances,
+    get_executor,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +104,10 @@ def save_data_tool(
         - ``"index_columns"`` (list of str or None) -- All index level columns
           written (csv/json); a single-element list unless the index is a
           MultiIndex.
+        - ``"instance_columns"`` (list of str) -- Instance key column(s) written
+          before the time level (empty for single-series data).
+        - ``"target_column"`` (str or None) -- Label column written for
+          supervised panel handles.
         - ``"error"`` (str, optional) -- Error message if "success" is False.
     """
     executor = get_executor()
@@ -135,17 +145,49 @@ def save_data_tool(
     X = data_info.get("X")
 
     try:
-        # Combine y and X into a single DataFrame for export
-        if isinstance(y, pd.Series):
-            df = y.to_frame(name=y.name if y.name else "target")
-        elif isinstance(y, pd.DataFrame):
-            df = y.copy()
+        target_column = None
+        if _is_supervised_panel_info(data_info):
+            if not isinstance(X, pd.DataFrame):
+                return {
+                    "success": False,
+                    "error": "Supervised panel export requires a pandas feature panel.",
+                }
+            df = X.copy()
+            labels = (
+                y
+                if isinstance(y, pd.Series)
+                else pd.Series(y, index=_panel_instance_index(X), name="target")
+            )
+            target_name = str(labels.name) if labels.name is not None else "target"
+            if target_name in df.columns:
+                target_name = "target"
+            while target_name in df.columns:
+                target_name = f"{target_name}_label"
+            row_instances = _panel_row_instances(X)
+            aligned = labels.copy()
+            aligned.index = _panel_instance_index(X)
+            try:
+                values = aligned.loc[row_instances].to_numpy()
+            except Exception:
+                values = np.asarray(y)
+            df.insert(0, target_name, values)
+            target_column = target_name
         else:
-            # Best-effort: wrap in a DataFrame
-            df = pd.DataFrame(y, columns=["target"])
+            # Combine y and X into a single DataFrame for export
+            if isinstance(y, pd.Series):
+                df = y.to_frame(name=y.name if y.name else "target")
+            elif isinstance(y, pd.DataFrame):
+                df = y.copy()
+            else:
+                # Best-effort: wrap in a DataFrame
+                df = pd.DataFrame(y, columns=["target"])
 
-        if X is not None and isinstance(X, pd.DataFrame):
-            df = pd.concat([df, X], axis=1)
+            if X is not None and isinstance(X, pd.DataFrame):
+                df = pd.concat([df, X], axis=1)
+            if isinstance(y, pd.Series) and y.name is not None:
+                target_column = str(y.name)
+            elif isinstance(y, pd.DataFrame) and len(y.columns) == 1:
+                target_column = str(y.columns[0])
 
         # Ensure target directory exists
         abs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,6 +217,10 @@ def save_data_tool(
             "overwritten": existed,
             "time_column": index_columns[-1] if index_columns else None,
             "index_columns": index_columns,
+            "instance_columns": (
+                index_columns[:-1] if index_columns and len(index_columns) > 1 else []
+            ),
+            "target_column": target_column,
         }
         if fmt == "parquet":
             result["note"] = (

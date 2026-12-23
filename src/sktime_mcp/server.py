@@ -726,13 +726,16 @@ def get_tools() -> list[Tool]:
         Tool(
             name="evaluate",
             description=(
-                "Cross-validate a forecaster with expanding-window CV. Each fold scores "
-                "fh steps (default 1), with cutoffs advanced by step_length. Without "
-                "initial_window, exactly cv_folds folds end at the final observation. "
-                "Horizon caps and fold geometry are checked before jobs or arrays are created. "
-                "Dataset and data handle inputs are supported for y and X. Exogenous "
+                "Cross-validate an estimator. Forecasters use expanding-window temporal CV "
+                "with fh/step_length. Classifiers and regressors use instance-held-out CV "
+                "on a feature panel with aligned per-instance labels, reporting "
+                "task-appropriate metrics (accuracy/balanced_accuracy/f1_macro or "
+                "mae/mse/rmse/r2) and out-of-fold instance-indexed predictions. "
+                "Without initial_window, exactly cv_folds folds are run. Dataset and data "
+                "handle inputs are supported for y and X. For forecasting, exogenous "
                 "columns attached to the y handle are used automatically when X is omitted; "
-                "passing the same handle as y and X is refused."
+                "passing the same handle as y and X is refused. For a supervised panel "
+                "handle, omitting X uses its stored feature panel."
             ),
             inputSchema={
                 "type": "object",
@@ -831,14 +834,21 @@ def get_tools() -> list[Tool]:
         Tool(
             name="load_data_source",
             description=(
-                "Load data from various sources into a data handle for forecasting. "
-                "Can run synchronously (blocking) or asynchronously in the background. "
-                "Supported source types: "
-                "'pandas' - from a dict or inline data (keys: data, time_column, target_column). "
-                "'file' - from CSV, Excel (.xlsx), or Parquet (keys: path, time_column, target_column). "
-                "'sql' - from a SQL database (keys: connection_string, query, time_column, target_column). "
-                "'url' - from a web URL pointing to CSV/Excel/Parquet (keys: url, time_column, target_column). "
-                "GUIDELINES: "
+                "Load data from various sources into a data handle. Supports forecasting "
+                "series and multi-instance panels. Can run synchronously (blocking) or "
+                "asynchronously in the background. Supported source types: "
+                "'pandas' - from a dict or inline data. "
+                "'file' - from CSV, Excel (.xlsx), or Parquet. "
+                "'sql' - from a SQL database. "
+                "'url' - from a web URL pointing to CSV/Excel/Parquet. "
+                "Common keys: time_column, target_column, exog_columns (aliases: "
+                "label_column, feature_columns), task ('forecasting', 'classification', "
+                "'regression'). For panels give explicit instance_column(s) plus "
+                "time_column (or legacy time_column=[instance..., time]); the last index "
+                "level is time and earlier levels are instances. If target_column is "
+                "constant per instance (or task is classification/regression), the handle "
+                "is a supervised panel: y is the per-instance label vector and X the "
+                "feature panel. GUIDELINES: "
                 "1. NEVER assume a column is a time index unless the user says so. "
                 "2. ALWAYS specify 'target_column' if the user mentions a specific variable. "
                 "3. The first column is used as target by default — if that's a date column, "
@@ -909,12 +919,13 @@ def get_tools() -> list[Tool]:
         Tool(
             name="split_data",
             description=(
-                "Split a time series data handle into temporal train and test sets, "
-                "registering both halves as new data handles. Provide exactly one of "
-                "test_size (fraction in (0, 1)) or fh (forecast horizon). fh may be an "
-                "integer (hold out that many final steps) or a list of relative horizon "
-                "indices (hold out max(fh) final steps). Returns train_handle, "
-                "test_handle, cutoff timestamp, train_size, and n_test."
+                "Split a data handle into train and test sets, registering both halves as "
+                "new data handles. For single series and panel targets, split temporally "
+                "(use test_size or fh). For supervised panel data (feature panel + labels) "
+                "split by instance using test_size, keeping labels aligned and preserving "
+                "unequal series lengths. Returns train_handle, test_handle, cutoff, "
+                "train_size, n_test, and split_type (plus train/test instances and rows "
+                "for instance splits)."
             ),
             inputSchema={
                 "type": "object",
@@ -940,6 +951,13 @@ def get_tools() -> list[Tool]:
                         ),
                         "type": ["integer", "array"],
                         "items": {"type": "integer"},
+                    },
+                    "random_state": {
+                        "type": "integer",
+                        "description": (
+                            "Optional seed for supervised-panel instance splits "
+                            "(default 0 for reproducible splits)."
+                        ),
                     },
                 },
                 "required": ["data_handle"],
@@ -1001,13 +1019,14 @@ def get_tools() -> list[Tool]:
             name="save_data",
             description=(
                 "Persist the target series (y) and any exogenous features (X) behind a "
-                "data handle to a local file. Combines y and X into one table. Creates "
-                "parent directories as needed. Supported formats: csv (default), parquet, "
-                "json (records orient). csv/json write the time index as a column named "
-                "after the index ('time' if unnamed; 'time_index' if that collides with a "
-                "data column) and report it as time_column - pass that back as "
-                "load_data_source's time_column to reload the file. parquet keeps the "
-                "index in the file; reload it without time_column."
+                "data handle to a local file. Combines y and X into one table; for "
+                "supervised panels the per-instance labels are written as a target column. "
+                "Creates parent directories as needed. Supported formats: csv (default), "
+                "parquet, json (records orient). csv/json write every index level as a "
+                "column (time_column is the last level, instance_columns the earlier "
+                "levels). Pass those back with instance_columns/target_column/ "
+                "exog_columns to load_data_source to reload the panel with its levels. "
+                "parquet keeps the index in the file; reload it without instance/time keys."
             ),
             inputSchema={
                 "type": "object",
@@ -1433,6 +1452,7 @@ async def call_tool(ctx: ServerRequestContext, params: CallToolRequestParams) ->
                 data_handle=arguments["data_handle"],
                 test_size=arguments.get("test_size"),
                 fh=arguments.get("fh"),
+                random_state=arguments.get("random_state"),
             )
 
         elif name == "transform_data":
