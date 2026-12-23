@@ -10,7 +10,11 @@ from typing import Any
 
 import pandas as pd
 
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.runtime.executor import (
+    _is_supervised_panel_info,
+    _panel_time_values,
+    get_executor,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +68,60 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
 
     try:
         from sktime.datatypes import check_is_scitype, get_cutoff
+
+        if _is_supervised_panel_info(data_info):
+            panel = X
+            _, _, metadata = check_is_scitype(
+                panel, scitype=["Panel", "Hierarchical"], return_metadata=True
+            )
+            mtype = metadata.get("mtype", type(panel).__name__)
+            scitype = metadata.get("scitype", "Panel")
+            label_name = str(y.name) if getattr(y, "name", None) is not None else "target"
+            feature_cols = list(panel.columns) if isinstance(panel, pd.DataFrame) else []
+            columns = [label_name, *[f"X:{c}" for c in feature_cols]]
+            dtypes = {
+                label_name: str(getattr(y, "dtype", "object")),
+            }
+            if isinstance(panel, pd.DataFrame):
+                for col, dtype in panel.dtypes.items():
+                    dtypes[f"X:{col}"] = str(dtype)
+            if hasattr(panel, "index") and hasattr(panel.index, "names"):
+                index_names = [str(n) if n is not None else "index" for n in panel.index.names]
+            else:
+                index_names = ["index"]
+            time_values = _panel_time_values(panel)
+            if time_values is not None:
+                freq = getattr(time_values, "freq", None)
+                freq = str(freq) if freq is not None else None
+                cutoff = str(time_values.max())
+            else:
+                freq = None
+                cutoff = str(panel.index[-1]) if len(panel) else None
+            n_missing = 0
+            try:
+                if hasattr(y, "isna"):
+                    n_missing += int(y.isna().sum())
+                if isinstance(panel, pd.DataFrame):
+                    n_missing += int(panel.isna().sum().sum())
+            except Exception:
+                pass
+            return {
+                "success": True,
+                "data_handle": data_handle,
+                "mtype": mtype,
+                "scitype": scitype,
+                "shape": list(panel.shape),
+                "columns": columns,
+                "dtypes": dtypes,
+                "index_names": index_names,
+                "freq": freq,
+                "cutoff": cutoff,
+                "n_missing": n_missing,
+                "head": _safe_head(panel, n=5),
+                "summary_stats": _safe_describe(panel),
+                "task": data_info.get("metadata", {}).get("task"),
+                "n_instances": len(y),
+            }
 
         # The source loader returns a Series for a single target, while sktime
         # expects a DataFrame for pandas panel and hierarchical mtypes.

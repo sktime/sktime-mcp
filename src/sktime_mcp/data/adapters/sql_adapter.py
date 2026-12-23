@@ -12,7 +12,7 @@ from urllib.parse import quote
 import pandas as pd
 
 from ...redaction import redact_connection_string
-from ..base import DataSourceAdapter, check_frequency_alignment, coerce_time_index
+from ..base import DataSourceAdapter, check_frequency_alignment, coerce_panel_index
 
 
 class SQLAdapter(DataSourceAdapter):
@@ -82,18 +82,15 @@ class SQLAdapter(DataSourceAdapter):
         finally:
             engine.dispose()
 
-        # Set time index. Integer columns become an integer index; only
-        # date-like values are parsed to datetime; with no time_column the
-        # RangeIndex is kept (shared with the pandas and file adapters, F-13/F-14).
-        time_col = self.config.get("time_column")
-        df, index_warnings = coerce_time_index(df, time_col)
+        # Set index (single or instance/time panel) with shared coercion.
+        df, index_warnings = coerce_panel_index(df, self.config)
 
-        # Sort by time
+        # Sort by index
         df = df.sort_index()
 
-        # Set frequency if specified
+        # Set frequency if specified (single index only)
         freq = self.config.get("frequency")
-        if freq:
+        if freq and not isinstance(df.index, pd.MultiIndex):
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
             check_frequency_alignment(df.index, freq)
@@ -106,18 +103,28 @@ class SQLAdapter(DataSourceAdapter):
             from .pandas_adapter import _safe_infer_freq
 
             freq_str = str(df.index.freq) if df.index.freq else _safe_infer_freq(df.index)
+        elif isinstance(df.index, pd.MultiIndex):
+            freq_str = None
         else:
             freq_str = "Integer"
 
+        low, high = df.index.min(), df.index.max()
+        if isinstance(df.index, pd.MultiIndex):
+            low = df.index.get_level_values(-1).min()
+            high = df.index.get_level_values(-1).max()
         self._metadata = {
             "source": "sql",
             "connection": self._sanitize_connection_string(conn_string),
             "rows": len(df),
             "columns": list(df.columns),
             "frequency": freq_str,
-            "start_date": str(df.index.min()),
-            "end_date": str(df.index.max()),
+            "start_date": str(low),
+            "end_date": str(high),
         }
+        if isinstance(df.index, pd.MultiIndex):
+            self._metadata["index_columns"] = list(df.index.names)
+            self._metadata["instance_columns"] = list(df.index.names[:-1])
+            self._metadata["time_column"] = df.index.names[-1]
         if index_warnings:
             self._metadata["validation"] = {"valid": True, "errors": [], "warnings": index_warnings}
 

@@ -8,12 +8,17 @@ import logging
 from typing import Any
 
 from sktime_mcp.runtime.executor import (
+    _align_panel_labels,
     _build_evaluate_result,
     _check_step_length,
     _evaluate_window,
+    _is_panel,
+    _panel_instance_index,
     _positive_integer,
     _resolve_metric_scoring,
+    _resolve_task_metrics,
     _run_evaluate,
+    _run_evaluate_panel,
     _validate_fh,
     get_executor,
 )
@@ -41,13 +46,17 @@ def _validate_evaluate_inputs(executor, estimator_handle: str, y: str) -> dict[s
 
     get_tag = getattr(instance, "get_class_tag", None)
     obj_type = get_tag("object_type", "") if callable(get_tag) else ""
+    if obj_type in ("classifier", "regressor"):
+        # Panel classification/regression validation happens after resolving
+        # the feature panel and label vector.
+        return None
     if obj_type != "forecaster":
         return {
             "success": False,
             "error": (
-                f"evaluate cross-validates forecasters, but this handle is a "
-                f"{obj_type or 'non-forecaster object'}. Use call_method for "
-                "non-forecaster estimators."
+                f"evaluate cross-validates forecasters, classifiers and regressors, but "
+                f"this handle is a {obj_type or 'non-forecaster object'}. Use call_method "
+                "for non-forecaster estimators."
             ),
         }
 
@@ -133,6 +142,82 @@ def evaluate_tool(
     if invalid is not None:
         return invalid
 
+    try:
+        instance = executor._handle_manager.get_instance(estimator_handle)
+    except KeyError:
+        return {
+            "success": False,
+            "error": executor._handle_manager.describe_missing(estimator_handle),
+        }
+    obj_type = instance.get_class_tag("object_type", "")
+
+    if obj_type in ("classifier", "regressor"):
+        sources = executor._resolve_supervised_evaluate_sources(y, X)
+        if not sources["success"]:
+            return sources
+        _y, _X = sources["y"], sources["X"]
+        try:
+            if _X is None or not _is_panel(_X):
+                raise ValueError(
+                    f"evaluate needs a feature panel X for a {obj_type}; pass X as a "
+                    "data handle holding the panel/exogenous features (or y as a "
+                    "supervised panel handle)."
+                )
+            _align_panel_labels(_y, _X)
+            n_instances = len(_panel_instance_index(_X))
+            if cv_folds < 2:
+                raise ValueError("cv_folds must be at least 2 for panel evaluation.")
+            if cv_folds > n_instances:
+                raise ValueError(
+                    f"cv_folds={cv_folds} exceeds the number of panel instances ({n_instances})."
+                )
+            _resolve_task_metrics(obj_type, metric)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+
+        if run_async:
+            estimator_name = executor._handle_manager.get_info(estimator_handle).estimator_name
+            return start_background_job(
+                get_job_manager(),
+                lambda job_id: executor.evaluate_async(
+                    handle_id=estimator_handle,
+                    y=y,
+                    X=X,
+                    cv_folds=cv_folds,
+                    metric=metric,
+                    initial_window=initial_window,
+                    fh=fh,
+                    step_length=step_length,
+                    job_id=job_id,
+                ),
+                job_type="evaluate",
+                estimator_handle=estimator_handle,
+                estimator_name=estimator_name,
+                dataset_name=y,
+                total_steps=3,
+            )
+        try:
+            fold_results, metrics, summary, cv_info, predictions = _run_evaluate_panel(
+                instance, _y, _X, obj_type, cv_folds, metric
+            )
+        except Exception as e:
+            logger.exception("Error during panel evaluate")
+            return {"success": False, "error": str(e)}
+        result = {
+            "success": True,
+            "task": "classification" if obj_type == "classifier" else "regression",
+            "metrics": metrics,
+            "fold_results": fold_results,
+            "summary": summary,
+            "cv_folds_run": len(fold_results),
+            "cv_folds_requested": cv_folds,
+            "n_instances": cv_info["n_instances"],
+            "predictions": predictions,
+        }
+        if sources["exogenous"]:
+            result["exogenous"] = sources["exogenous"]
+        return result
+
     # X=<handle> resolves to that handle's exogenous columns, a y handle's
     # stored X is used when X is omitted, and X == y (a handle) is refused as
     # target leakage (F-05). Resolved here so async calls reject synchronously.
@@ -174,14 +259,6 @@ def evaluate_tool(
             dataset_name=y,
             total_steps=3,
         )
-
-    try:
-        instance = executor._handle_manager.get_instance(estimator_handle)
-    except KeyError:
-        return {
-            "success": False,
-            "error": executor._handle_manager.describe_missing(estimator_handle),
-        }
 
     _y, _X = sources["y"], sources["X"]
 

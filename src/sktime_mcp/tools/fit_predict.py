@@ -163,12 +163,20 @@ def predict_tool(
     executor = get_executor()
 
     # Resolve up front so bad inputs fail synchronously even with run_async.
+    # Classifiers/regressors may point at a test handle in y_handle: its stored
+    # feature panel is the test features (forecasters need future X separately).
+    try:
+        estimator_obj_type = executor._handle_manager.get_instance(estimator_handle).get_class_tag(
+            "object_type", ""
+        )
+    except Exception:
+        estimator_obj_type = ""
     resolved = executor._resolve_xy_inputs(
         X_dataset=X_dataset,
         y_dataset=y_dataset,
         X_handle=X_handle,
         y_handle=y_handle,
-        auto_X=False,
+        auto_X=estimator_obj_type in ("classifier", "regressor"),
     )
     if not resolved["success"]:
         return resolved

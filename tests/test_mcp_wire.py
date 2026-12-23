@@ -326,6 +326,108 @@ async def test_nonfinite_tool_result_is_strict_json(monkeypatch):
     assert body == {"success": True, "score": None, "values": [None, None]}
 
 
+@pytest.mark.parametrize(
+    ("task", "label_values", "estimator", "metric_key"),
+    [
+        (
+            "classification",
+            ["A", "B"] * 4,
+            "KNeighborsTimeSeriesClassifier(n_neighbors=1)",
+            "accuracy",
+        ),
+        (
+            "regression",
+            [float(i) for i in range(8)],
+            "KNeighborsTimeSeriesRegressor(n_neighbors=1)",
+            "mae",
+        ),
+    ],
+)
+async def test_supervised_panel_end_to_end_over_mcp(task, label_values, estimator, metric_key):
+    """Own-data panel load -> split by instance -> fit/predict -> held-out evaluate."""
+    n_inst, n_time = 8, 5
+    items = [f"s{i}" for i in range(n_inst) for _ in range(n_time)]
+    times = [f"2024-01-{t + 1:02d}" for _ in range(n_inst) for t in range(n_time)]
+    features = [float(i + t) for i in range(n_inst) for t in range(n_time)]
+    labels = [label_values[i] for i in range(n_inst) for _ in range(n_time)]
+    created_data: list[str] = []
+    est = None
+    try:
+        async with _connected_session() as session:
+            loaded = _body(
+                await session.call_tool(
+                    "load_data_source",
+                    {
+                        "config": {
+                            "type": "pandas",
+                            "data": {
+                                "item": items,
+                                "time": times,
+                                "v1": features,
+                                "label": labels,
+                            },
+                            "instance_columns": ["item"],
+                            "time_column": "time",
+                            "target_column": "label",
+                            "exog_columns": ["v1"],
+                            "task": task,
+                        }
+                    },
+                )
+            )
+            assert loaded["success"], loaded
+            data_handle = loaded["data_handle"]
+            created_data.append(data_handle)
+
+            split = _body(
+                await session.call_tool(
+                    "split_data",
+                    {"data_handle": data_handle, "test_size": 0.25, "random_state": 0},
+                )
+            )
+            assert split["success"], split
+            assert split["split_type"] == "instance"
+            created_data.extend([split["train_handle"], split["test_handle"]])
+            assert set(split["train_instances"]).isdisjoint(split["test_instances"])
+
+            inst = _body(await session.call_tool("instantiate", {"spec": estimator}))
+            assert inst["success"], inst
+            est = inst["handle"]
+            fit = _body(
+                await session.call_tool(
+                    "fit",
+                    {"estimator_handle": est, "y_handle": split["train_handle"]},
+                )
+            )
+            assert fit["success"], fit
+            pred = _body(
+                await session.call_tool(
+                    "predict",
+                    {"estimator_handle": est, "X_handle": split["test_handle"]},
+                )
+            )
+            assert pred["success"], pred
+            assert set(pred["predictions"]) == set(split["test_instances"])
+
+            evaluation = _body(
+                await session.call_tool(
+                    "evaluate",
+                    {"estimator_handle": est, "y": data_handle, "cv_folds": 2},
+                )
+            )
+            assert evaluation["success"], evaluation
+            assert evaluation["task"] == task
+            assert metric_key in evaluation["metrics"]
+            assert set(evaluation["predictions"]) == {f"s{i}" for i in range(n_inst)}
+            for fold in evaluation["fold_results"]:
+                assert set(fold["train_instances"]).isdisjoint(fold["test_instances"])
+    finally:
+        if est:
+            get_executor()._handle_manager.release_handle(est)
+        for handle in created_data:
+            get_executor()._data_handles.pop(handle, None)
+
+
 async def test_evaluate_horizon_limit_is_enforced_over_mcp(monkeypatch):
     from sktime.forecasting.naive import NaiveForecaster
 

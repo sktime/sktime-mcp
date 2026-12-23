@@ -849,6 +849,54 @@ A small classification workflow that demonstrates broader `sktime` coverage. For
 </details>
 
 
+### Supervised panels: real holdout classification and regression
+
+Own panel data can be loaded as a supervised panel by naming explicit instance
+and time keys plus a target-label column and feature columns. The labels are
+constant per instance; `y` is the per-instance label vector and `X` is the
+feature panel (unequal series lengths are preserved):
+
+```text
+load_data_source({"config": {
+  "type": "pandas",
+  "data": {
+    "item": ["s0", "s0", "s1", "s1", "s2", "s2"],
+    "time": ["2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02"],
+    "v1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    "label": ["A", "A", "B", "B", "A", "A"]
+  },
+  "instance_columns": ["item"],
+  "time_column": "time",
+  "target_column": "label",
+  "exog_columns": ["v1"]
+}})
+```
+
+Use the returned `data_handle` to split whole instances, fit only on the train
+handle, predict on the test handle's feature panel, and score with held-out CV:
+
+```text
+split_data({"data_handle": H, "test_size": 0.3, "random_state": 0})
+  -> train_handle, test_handle
+
+instantiate({"spec": "KNeighborsTimeSeriesClassifier(n_neighbors=1)"}) -> est
+fit({"estimator_handle": est, "y_handle": train_handle})
+predict({"estimator_handle": est, "X_handle": test_handle})
+  -> predictions {"<instance_id>": "<label>", ...}
+
+evaluate({"estimator_handle": est, "y": H, "cv_folds": 2})
+  -> metrics {"accuracy": ...}, predictions {"<instance_id>": ...}
+```
+
+For regression use numeric labels, `"task": "regression"` (optional; inferred
+from continuous labels) and a regressor such as
+`KNeighborsTimeSeriesRegressor(n_neighbors=1)`; `evaluate` then reports `mae`,
+`mse`, `rmse` and `r2` and instance-indexed predictions. These are held-out
+fold scores, not fit-and-predict accuracy on training data. Persist supervised
+panels with `save_data` and reload with the returned `instance_columns`,
+`time_column`, `target_column`, and the original `exog_columns` list.
+
+
 ## 5. Current Limitations
 
 These limitations matter before building expectations around the tool.
@@ -857,9 +905,9 @@ These limitations matter before building expectations around the tool.
 - Handles live in memory. Save data, save models, or export code before restarting the server.
 - File paths are resolved where the server runs. With Docker, mount files into the container and use container paths.
 - Optional estimators may need additional packages. Check `dependencies_available`, `missing_dependencies` and `install_hint` in `describe_component` before instantiation.
-- Forecasting workflows are the most polished. Classification, detection, splitters, metrics, and other scitypes are reachable, but may need `call_method` or more explicit prompts.
+- Forecasting workflows and own-data supervised classification/regression panels are supported end to end (load, split by instance, fit, predict, held-out `evaluate`, save/reload). Detection and some other scitypes may still need `call_method` or more explicit prompts.
 - `predict` returns a `prediction_handle` containing the full forecast as well as the serialized result. Use it with `inspect_data`, `plot_series` or `save_data`; release it when finished. Handles remain in memory only for the current server process.
-- `evaluate` accepts a demo dataset or a live data handle for expanding-window forecasting CV. It supports `fh` and `step_length`, subject to the configured horizon cap and available series length. It does not provide automatic multi-model ranking.
+- `evaluate` accepts a demo dataset or a live data handle for expanding-window forecasting CV (`fh`, `step_length`) and for instance-held-out classifier/regressor CV (`accuracy`/`f1_macro` or `mae`/`mse`/`rmse`/`r2`, plus instance-indexed predictions), subject to the configured horizon cap and available series/instance counts. It does not provide automatic multi-model ranking.
 
 
 ## 6. Wrap-Up

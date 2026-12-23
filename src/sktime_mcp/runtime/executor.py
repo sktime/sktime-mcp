@@ -16,6 +16,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from pandas.tseries.frequencies import to_offset as _to_offset
 
@@ -103,6 +104,8 @@ def _is_label_vector(obj: Any, n: int) -> bool:
     """True for a 1-D array/Series with one target per panel instance."""
     if isinstance(obj, pd.Series):
         return len(obj) == n
+    if isinstance(obj, pd.DataFrame):
+        return obj.shape == (n, 1)
     return hasattr(obj, "ndim") and getattr(obj, "ndim", 0) == 1 and len(obj) == n
 
 
@@ -111,6 +114,91 @@ def _panel_instance_count(panel: Any) -> int:
     if isinstance(panel, pd.DataFrame) and isinstance(panel.index, pd.MultiIndex):
         return panel.index.droplevel(-1).nunique()
     return len(panel)
+
+
+def _panel_instance_index(panel: Any) -> pd.Index:
+    """Unique instance index of a panel container (pandas MultiIndex or nested rows)."""
+    if isinstance(panel, pd.DataFrame) and isinstance(panel.index, pd.MultiIndex):
+        return panel.index.droplevel(-1).unique()
+    if isinstance(panel, pd.DataFrame):
+        return panel.index
+    if hasattr(panel, "ndim") and getattr(panel, "ndim", 0) == 3:
+        return pd.RangeIndex(panel.shape[0])
+    if hasattr(panel, "shape"):
+        return pd.RangeIndex(panel.shape[0])
+    return pd.RangeIndex(len(panel))
+
+
+def _panel_row_instances(panel: Any) -> pd.Index:
+    """Pad every panel row with its instance key (same length as panel rows)."""
+    if isinstance(panel, pd.DataFrame) and isinstance(panel.index, pd.MultiIndex):
+        return panel.index.droplevel(-1)
+    if isinstance(panel, pd.DataFrame):
+        return panel.index
+    return pd.RangeIndex(len(panel))
+
+
+def _normalize_supervised_inputs(X: Any, y: Any | None = None) -> tuple[Any, Any | None]:
+    """Collapse composite instance levels to one reversible estimator-facing level."""
+    if not isinstance(X, pd.DataFrame) or not isinstance(X.index, pd.MultiIndex):
+        return X, y
+    if X.index.nlevels <= 2:
+        return X, y
+
+    instance_keys = list(X.index.droplevel(-1))
+    instance_index = pd.Index(instance_keys, tupleize_cols=False)
+    normalized_index = pd.MultiIndex.from_arrays(
+        [instance_index, X.index.get_level_values(-1)],
+        names=["instance", X.index.names[-1]],
+    )
+    X_normalized = X.copy()
+    X_normalized.index = normalized_index
+
+    y_normalized = y
+    if isinstance(y, (pd.Series, pd.DataFrame)) and isinstance(y.index, pd.MultiIndex):
+        y_normalized = y.copy()
+        y_normalized.index = pd.Index(list(y.index), tupleize_cols=False)
+    return X_normalized, y_normalized
+
+
+def _is_supervised_panel_info(data_info: dict[str, Any]) -> bool:
+    """True for a feature-panel X with a per-instance target-label vector y."""
+    X = data_info.get("X")
+    y = data_info.get("y")
+    if X is None or y is None or not _is_panel(X):
+        return False
+    return _is_label_vector(y, _panel_instance_count(X))
+
+
+def _panel_time_values(panel: Any) -> pd.Index | None:
+    """Last (temporal) index level of a pandas panel, or None."""
+    if isinstance(panel, (pd.DataFrame, pd.Series)) and isinstance(panel.index, pd.MultiIndex):
+        return panel.index.get_level_values(-1)
+    return None
+
+
+def _index_label_str(index: pd.Index) -> list[str]:
+    """String keys for instance-indexed predictions (join MultiIndex levels)."""
+    if isinstance(index, pd.MultiIndex):
+        return ["_".join(map(str, key)) if isinstance(key, tuple) else str(key) for key in index]
+    return [str(key) for key in index]
+
+
+def _index_supervised_predictions(predictions: Any, X: Any) -> Any:
+    """Attach the feature panel's instance index to classifier/regressor output."""
+    if isinstance(predictions, pd.DataFrame):
+        return predictions
+    inst = _panel_instance_index(X)
+    if isinstance(predictions, pd.Series):
+        if len(predictions) == len(inst) and not predictions.index.equals(inst):
+            out = predictions.copy()
+            out.index = inst
+            return out
+        return predictions
+    if hasattr(predictions, "__len__") and len(predictions) == len(inst):
+        name = getattr(predictions, "name", None) or "prediction"
+        return pd.Series(list(predictions), index=inst, name=name)
+    return predictions
 
 
 @lru_cache(maxsize=1)
@@ -616,6 +704,222 @@ def _run_evaluate(
     return fold_results, metrics, summary, cv_info
 
 
+def _align_panel_labels(y: Any, X: Any) -> pd.Series:
+    """Align per-instance labels to the feature panel's instance index."""
+    instances = _panel_instance_index(X)
+    if isinstance(y, pd.DataFrame):
+        if y.shape[1] != 1:
+            raise ValueError(
+                f"Target labels must be one-dimensional, got {y.shape[1]} columns."
+            )
+        y = y.iloc[:, 0]
+    if isinstance(y, pd.Series):
+        if len(y) != len(instances):
+            raise ValueError(
+                f"Target labels ({len(y)}) do not match panel instances ({len(instances)})."
+            )
+        if y.index.equals(instances):
+            return y
+        try:
+            if y.index.isin(instances).all() and y.index.nunique() == len(instances):
+                return y.reindex(instances)
+        except Exception:
+            pass
+        return pd.Series(y.to_numpy(), index=instances, name=y.name)
+    if hasattr(y, "__len__") and len(y) == len(instances):
+        name = getattr(y, "name", None) or "target"
+        return pd.Series(list(y), index=instances, name=name)
+    raise ValueError(f"Target labels do not match panel instances ({len(instances)}).")
+
+
+def _panel_subset(panel: Any, instances: pd.Index) -> Any:
+    """Select all rows of a panel whose instance key is in *instances*."""
+    row_instances = _panel_row_instances(panel)
+    mask = np.asarray(row_instances.isin(instances))
+    if isinstance(panel, pd.DataFrame):
+        return panel.iloc[np.flatnonzero(mask)]
+    return panel[mask]
+
+
+def _resolve_task_metrics(task: str, metric: str | None) -> dict[str, Any]:
+    """Task-appropriate metric functions for classifier/regressor evaluation."""
+    from sklearn import metrics as skm
+
+    if task in ("classifier", "classification"):
+        task = "classification"
+    elif task in ("regressor", "regression"):
+        task = "regression"
+
+    def f1_macro(yt, yp):
+        return skm.f1_score(yt, yp, average="macro", zero_division=0)
+
+    def precision_macro(yt, yp):
+        return skm.precision_score(yt, yp, average="macro", zero_division=0)
+
+    def recall_macro(yt, yp):
+        return skm.recall_score(yt, yp, average="macro", zero_division=0)
+
+    def rmse(yt, yp):
+        if hasattr(skm, "root_mean_squared_error"):
+            return skm.root_mean_squared_error(yt, yp)
+        return float(np.sqrt(skm.mean_squared_error(yt, yp)))
+
+    specs = {
+        "classification": {
+            "accuracy": ("accuracy", skm.accuracy_score),
+            "accuracy_score": ("accuracy", skm.accuracy_score),
+            "balanced_accuracy": ("balanced_accuracy", skm.balanced_accuracy_score),
+            "balanced_accuracy_score": ("balanced_accuracy", skm.balanced_accuracy_score),
+            "f1": ("f1_macro", f1_macro),
+            "f1_macro": ("f1_macro", f1_macro),
+            "f1_score": ("f1_macro", f1_macro),
+            "precision": ("precision_macro", precision_macro),
+            "precision_macro": ("precision_macro", precision_macro),
+            "recall": ("recall_macro", recall_macro),
+            "recall_macro": ("recall_macro", recall_macro),
+        },
+        "regression": {
+            "mae": ("mae", skm.mean_absolute_error),
+            "mean_absolute_error": ("mae", skm.mean_absolute_error),
+            "mse": ("mse", skm.mean_squared_error),
+            "mean_squared_error": ("mse", skm.mean_squared_error),
+            "rmse": ("rmse", rmse),
+            "root_mean_squared_error": ("rmse", rmse),
+            "r2": ("r2", skm.r2_score),
+            "r2_score": ("r2", skm.r2_score),
+        },
+    }
+    available = specs[task]
+    if metric:
+        key = metric.strip().lower().replace("-", "_").replace(" ", "_")
+        if key not in available:
+            raise ValueError(
+                f"Unknown metric: {metric}. Supported {task} metrics: "
+                f"{', '.join(sorted({v[0] for v in available.values()}))}."
+            )
+        canonical, fn = available[key]
+        return {canonical: fn}
+    defaults = {
+        "classification": ["accuracy", "balanced_accuracy", "f1_macro"],
+        "regression": ["mae", "mse", "rmse", "r2"],
+    }[task]
+    out: dict[str, Any] = {}
+    for name in defaults:
+        for canonical, fn in available.values():
+            if canonical == name:
+                out[canonical] = fn
+                break
+    return out
+
+
+def _run_evaluate_panel(
+    instance: Any,
+    y: Any,
+    X: Any,
+    task: str,
+    cv_folds: int,
+    metric: str | None = None,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, float],
+    dict[str, dict[str, float]],
+    dict[str, Any],
+    dict[str, Any],
+]:
+    """Instance-indexed CV for a classifier/regressor on a feature panel."""
+    import copy
+
+    from sklearn.base import clone
+    from sklearn.model_selection import KFold, StratifiedKFold
+
+    if task in ("classifier", "classification"):
+        task = "classification"
+    elif task in ("regressor", "regression"):
+        task = "regression"
+    if X is None or not _is_panel(X):
+        raise ValueError(
+            f"evaluate needs a feature panel X for a {task}; pass X as a data handle "
+            "holding the panel/exogenous features (or y as a supervised panel handle)."
+        )
+    instances = _panel_instance_index(X)
+    labels = _align_panel_labels(y, X)
+    if cv_folds < 2:
+        raise ValueError("cv_folds must be at least 2 for panel evaluation.")
+    if cv_folds > len(instances):
+        raise ValueError(
+            f"cv_folds={cv_folds} exceeds the number of panel instances ({len(instances)})."
+        )
+    if len(instances) < 2:
+        raise ValueError("Panel evaluation needs at least 2 instances.")
+    metric_fns = _resolve_task_metrics(task, metric)
+
+    splitter = KFold(n_splits=cv_folds, shuffle=True, random_state=0)
+    split_pairs = None
+    if task == "classification":
+        try:
+            counts = labels.value_counts()
+            if len(counts) >= 2 and int(counts.min()) >= cv_folds:
+                splitter = StratifiedKFold(n_splits=cv_folds, shuffle=True, random_state=0)
+                split_pairs = list(splitter.split(instances, labels.to_numpy()))
+        except Exception:
+            split_pairs = None
+    if split_pairs is None:
+        split_pairs = list(splitter.split(instances))
+
+    fold_results: list[dict[str, Any]] = []
+    per_metric: dict[str, list[float]] = {name: [] for name in metric_fns}
+    predictions: dict[str, Any] = {}
+    for fold_idx, (train_pos, test_pos) in enumerate(split_pairs):
+        train_pos, test_pos = np.sort(train_pos), np.sort(test_pos)
+        train_instances = instances.take(train_pos)
+        test_instances = instances.take(test_pos)
+        try:
+            fold_estimator = clone(instance)
+        except Exception:
+            fold_estimator = copy.deepcopy(instance)
+        X_train = _panel_subset(X, train_instances)
+        X_test = _panel_subset(X, test_instances)
+        y_train = pd.Series(labels.to_numpy()[train_pos], index=train_instances, name=labels.name)
+        y_test = pd.Series(labels.to_numpy()[test_pos], index=test_instances, name=labels.name)
+        X_train, y_train = _normalize_supervised_inputs(X_train, y_train)
+        X_test, _ = _normalize_supervised_inputs(X_test)
+        fold_estimator.fit(X_train, y_train)
+        pred = fold_estimator.predict(X_test)
+        pred_series = _index_supervised_predictions(pred, X_test)
+        if not isinstance(pred_series, pd.Series):
+            pred_series = pd.Series(list(pred), index=_panel_instance_index(X_test))
+        if len(pred_series) == len(test_instances) and not pred_series.index.equals(test_instances):
+            pred_series = pd.Series(pred_series.to_numpy(), index=test_instances)
+        row: dict[str, Any] = {
+            "fold": fold_idx,
+            "train_instances": [str(v) for v in train_instances],
+            "test_instances": [str(v) for v in test_instances],
+        }
+        for name, fn in metric_fns.items():
+            value = float(fn(y_test.to_numpy(), pred_series.to_numpy()))
+            row[name] = value
+            row[f"test_{name}"] = value
+            per_metric[name].append(value)
+        for key, value in zip(
+            _index_label_str(pred_series.index), pred_series.tolist(), strict=True
+        ):
+            predictions[key] = value.item() if hasattr(value, "item") else value
+        fold_results.append(row)
+
+    metrics = {name: float(np.mean(vals)) for name, vals in per_metric.items()}
+    summary = {}
+    for name, vals in per_metric.items():
+        arr = np.asarray(vals, dtype=float)
+        summary[name] = {
+            "mean": float(arr.mean()),
+            "std": float(arr.std(ddof=1)) if len(arr) > 1 else 0.0,
+            "min": float(arr.min()),
+            "max": float(arr.max()),
+        }
+    info = {"cv_folds": cv_folds, "n_instances": len(instances), "task": task}
+    return fold_results, metrics, summary, info, predictions
+
+
 def _build_evaluate_result(
     fold_results: list[dict[str, Any]],
     metrics: dict[str, float],
@@ -643,6 +947,42 @@ def _build_evaluate_result(
     if initial_window is None:
         result["cv_folds_requested"] = cv_folds
     return result
+
+
+def _index_names(obj: Any) -> list[Any]:
+    if hasattr(obj, "index") and hasattr(obj.index, "names"):
+        return list(obj.index.names)
+    return []
+
+
+def _enrich_loaded_metadata(metadata: dict[str, Any], y: Any, X: Any | None) -> dict[str, Any]:
+    """Add panel/task/index fields derived from the normalized stored objects."""
+    meta = metadata.copy()
+    panel = X if _is_supervised_panel_info({"y": y, "X": X}) else y
+    names = _index_names(panel)
+    if isinstance(panel, (pd.DataFrame, pd.Series)) and isinstance(panel.index, pd.MultiIndex):
+        meta["index_columns"] = names
+        meta["instance_columns"] = names[:-1]
+        meta["time_column"] = names[-1]
+        meta["n_instances"] = (
+            len(y)
+            if _is_supervised_panel_info({"y": y, "X": X})
+            else panel.index.droplevel(-1).nunique()
+        )
+    elif len(names) == 1 and names[0] is not None:
+        meta["time_column"] = names[0]
+    if _is_supervised_panel_info({"y": y, "X": X}):
+        if "task" not in meta:
+            try:
+                from sklearn.utils.multiclass import type_of_target
+
+                kind = type_of_target(y.dropna() if hasattr(y, "dropna") else y)
+                meta["task"] = "regression" if kind == "continuous" else "classification"
+            except Exception:
+                meta["task"] = "classification"
+        if isinstance(X, pd.DataFrame):
+            meta["exog_columns"] = [str(c) for c in X.columns]
+    return meta
 
 
 def _merge_adapter_validation_warnings(
@@ -954,6 +1294,45 @@ class Executor:
                 exogenous = {"handle": y, "columns": _column_names(_X)}
         return {"success": True, "y": y_res["data"], "X": _X, "exogenous": exogenous}
 
+    def _resolve_supervised_evaluate_sources(self, y: str, X: str | None) -> dict[str, Any]:
+        """Resolve y labels and X panel for classifier/regressor evaluation.
+
+        Unlike forecasting, passing the same supervised handle as y and X is
+        not target leakage: its y is the label vector and its X the feature
+        panel. A demo dataset's own panel is used when X is omitted.
+        """
+        if X and y == X and y in self._data_handles:
+            info = self._data_handles[y]
+            if not _is_supervised_panel_info(info):
+                return {
+                    "success": False,
+                    "error": (
+                        f"y and X name the same data handle '{y}', which has no separate "
+                        "feature panel and label vector. Pass only y for stored exogenous "
+                        "features, or pass a supervised panel handle."
+                    ),
+                }
+            return {
+                "success": True,
+                "y": info["y"],
+                "X": info["X"],
+                "exogenous": {"handle": y, "columns": _column_names(info["X"])},
+            }
+        sources = self._resolve_evaluate_sources(y, X)
+        if not sources["success"]:
+            return sources
+        _X = sources["X"]
+        exogenous = sources.get("exogenous")
+        if _X is None and y not in self._data_handles:
+            data_res = self.load_dataset(y)
+            if data_res.get("success") and data_res.get("X") is not None:
+                _X = data_res["X"]
+        if _X is None:
+            if y in self._data_handles:
+                return self._no_exog_error(y)
+            return self._no_dataset_exog_error(y)
+        return {"success": True, "y": sources["y"], "X": _X, "exogenous": exogenous}
+
     def instantiate(
         self,
         spec: str,
@@ -1130,7 +1509,8 @@ class Executor:
         try:
             if is_classifier_or_regressor:
                 # With decoupled X and y handles, X is features and y is labels
-                instance.fit(X, y)
+                X_fit, y_fit = _normalize_supervised_inputs(X, y)
+                instance.fit(X_fit, y_fit)
             elif is_transformer:
                 if X is not None:
                     instance.fit(y, X)
@@ -1241,7 +1621,12 @@ class Executor:
             kwargs = {}
             if X is not None:
                 kwargs["X"] = X
-            if y is not None and obj_type not in ("transformer", "detector"):
+            if y is not None and obj_type not in (
+                "transformer",
+                "detector",
+                "classifier",
+                "regressor",
+            ):
                 # For transformers and detectors y is the series itself (handled
                 # in their branches below). Forwarding it to a forecaster raised
                 # a raw "unexpected keyword argument 'y'" TypeError (NB-18):
@@ -1261,13 +1646,22 @@ class Executor:
                     )
 
             if is_classifier_or_regressor:
-                # Classifiers take X in predict (X is the feature matrix)
-                # But instance.predict(X) is the signature.
-                # Since kwargs["X"] has it, we can just pass X positionally
+                # Classifiers/regressors take the feature panel in predict. It
+                # is not optional (and y is labels, never the panel).
+                if X is None:
+                    return {
+                        "success": False,
+                        "error": (
+                            f"{obj_type.capitalize()} predict needs the feature panel: pass "
+                            "X_handle or X_dataset (e.g. the test handle from split_data)."
+                        ),
+                    }
+                X_predict, _ = _normalize_supervised_inputs(X)
                 if mode == "predict":
-                    predictions = instance.predict(X)
+                    predictions = instance.predict(X_predict)
+                    predictions = _index_supervised_predictions(predictions, X_predict)
                 elif mode == "predict_proba":
-                    predictions = instance.predict_proba(X)
+                    predictions = instance.predict_proba(X_predict)
                 else:
                     return {"success": False, "error": f"Mode {mode} not supported for {obj_type}"}
             elif is_transformer:
@@ -1477,13 +1871,19 @@ class Executor:
             self._job_manager.update_job(job_id, completed_steps=0, current_step="Loading data...")
             await asyncio.sleep(0.01)
 
-            # predict needs *future* X, so the y_handle's stored X is not reused
+            # predict needs *future* X for forecasters; classifiers/regressors
+            # use the y_handle's stored feature panel as the test panel.
+            try:
+                instance = self._handle_manager.get_instance(handle_id)
+                self_type = getattr(instance, "get_class_tag", lambda x, y: "")("object_type", "")
+            except KeyError:
+                self_type = ""
             resolved = self._resolve_xy_inputs(
                 X_dataset=X_dataset,
                 y_dataset=y_dataset,
                 X_handle=X_handle,
                 y_handle=y_handle,
-                auto_X=False,
+                auto_X=self_type in ("classifier", "regressor"),
             )
             if not resolved["success"]:
                 raise ValueError(resolved["error"])
@@ -1830,13 +2230,18 @@ class Executor:
             except KeyError as err:
                 raise ValueError(self._handle_manager.describe_missing(handle_id)) from err
 
-            sources = self._resolve_evaluate_sources(y, X)
+            obj_type = getattr(instance, "get_class_tag", lambda x, y: "")("object_type", "")
+            is_supervised = obj_type in ("classifier", "regressor")
+            if is_supervised:
+                sources = self._resolve_supervised_evaluate_sources(y, X)
+            else:
+                sources = self._resolve_evaluate_sources(y, X)
             if not sources["success"]:
                 raise ValueError(sources["error"])
             _y, _X = sources["y"], sources["X"]
 
             scoring = None
-            if metric:
+            if not is_supervised and metric:
                 scoring = _resolve_metric_scoring(metric)
                 if scoring is None:
                     raise ValueError(
@@ -1851,12 +2256,24 @@ class Executor:
             await asyncio.sleep(0.01)
 
             loop = asyncio.get_running_loop()
-            fold_results, metrics, summary, cv_info = await loop.run_in_executor(
-                None,
-                lambda: _run_evaluate(
-                    instance, _y, _X, cv_folds, scoring, initial_window, fh, step_length
-                ),
-            )
+            if is_supervised:
+                (
+                    fold_results,
+                    metrics,
+                    summary,
+                    cv_info,
+                    predictions,
+                ) = await loop.run_in_executor(
+                    None,
+                    lambda: _run_evaluate_panel(instance, _y, _X, obj_type, cv_folds, metric),
+                )
+            else:
+                fold_results, metrics, summary, cv_info = await loop.run_in_executor(
+                    None,
+                    lambda: _run_evaluate(
+                        instance, _y, _X, cv_folds, scoring, initial_window, fh, step_length
+                    ),
+                )
 
             # Step 3: Summarize results
             self._job_manager.update_job(
@@ -1864,9 +2281,22 @@ class Executor:
             )
             await asyncio.sleep(0.01)
 
-            result = _build_evaluate_result(
-                fold_results, metrics, summary, cv_info, cv_folds, initial_window
-            )
+            if is_supervised:
+                result = {
+                    "success": True,
+                    "task": cv_info["task"],
+                    "metrics": metrics,
+                    "fold_results": fold_results,
+                    "summary": summary,
+                    "cv_folds_run": len(fold_results),
+                    "cv_folds_requested": cv_folds,
+                    "n_instances": cv_info["n_instances"],
+                    "predictions": predictions,
+                }
+            else:
+                result = _build_evaluate_result(
+                    fold_results, metrics, summary, cv_info, cv_folds, initial_window
+                )
             if sources["exogenous"]:
                 result["exogenous"] = sources["exogenous"]
             self._job_manager.update_job(
@@ -1949,6 +2379,7 @@ class Executor:
                 metadata["exog_columns"] = list(X.columns)
             # Inject column dtypes so LLMs can distinguish time index vs target
             metadata["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
+            metadata = _enrich_loaded_metadata(metadata, y, X)
             # Generate handle
             data_handle = f"data_{uuid.uuid4().hex[:8]}"
 
@@ -1996,7 +2427,11 @@ class Executor:
                     stored["X"] = _to_period_index_if_possible(stored["X"])
 
             _final_meta = adapter.get_metadata().copy()
+            _final_meta["columns"] = [y.name if hasattr(y, "name") and y.name else "target"]
+            if X is not None and isinstance(X, pd.DataFrame):
+                _final_meta["exog_columns"] = list(X.columns)
             _final_meta["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
+            _final_meta = _enrich_loaded_metadata(_final_meta, y, X)
             return {
                 "success": True,
                 "data_handle": data_handle,
@@ -2087,6 +2522,7 @@ class Executor:
                 metadata["exog_columns"] = list(X.columns)
             # Inject column dtypes so LLMs can distinguish time index vs target
             metadata["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
+            metadata = _enrich_loaded_metadata(metadata, y, X)
             data_handle = f"data_{uuid.uuid4().hex[:8]}"
 
             self._register_data_handle(
@@ -2174,10 +2610,18 @@ class Executor:
         original_frequency = data_info["metadata"].get("frequency")
 
         # 1. Remove duplicates
-        if remove_duplicates and y.index.duplicated().any():
-            n_duplicates = int(y.index.duplicated().sum())
-            y = y[~y.index.duplicated(keep="first")]
-            if X is not None:
+        supervised = _is_supervised_panel_info({"y": y, "X": X})
+        if remove_duplicates:
+            y_duplicates = y.index.duplicated()
+            n_duplicates = int(y_duplicates.sum())
+            if y_duplicates.any():
+                y = y[~y_duplicates]
+            if supervised and X is not None:
+                x_duplicates = X.index.duplicated()
+                n_duplicates += int(x_duplicates.sum())
+                if x_duplicates.any():
+                    X = X[~x_duplicates]
+            elif X is not None and y_duplicates.any():
                 X = X[~X.index.duplicated(keep="first")]
             changes_made["duplicates_removed"] = n_duplicates
 
@@ -2250,13 +2694,27 @@ class Executor:
                 )
 
         # 4. Fill missing values
-        if fill_missing and y.isna().any(axis=None):
-            n_missing = (
-                int(y.isna().sum().sum()) if isinstance(y, pd.DataFrame) else int(y.isna().sum())
-            )
-            y = y.ffill().bfill()
-            if X is not None:
-                X = X.ffill().bfill()
+        if fill_missing:
+            n_missing = 0
+            if y.isna().any(axis=None):
+                n_missing += (
+                    int(y.isna().sum().sum())
+                    if isinstance(y, pd.DataFrame)
+                    else int(y.isna().sum())
+                )
+                y = y.ffill().bfill()
+            if X is not None and X.isna().any(axis=None):
+                n_missing += int(X.isna().sum().sum())
+                if isinstance(X.index, pd.MultiIndex):
+                    instance_levels = list(range(X.index.nlevels - 1))
+                    X = X.groupby(
+                        level=instance_levels,
+                        sort=False,
+                        observed=True,
+                        dropna=False,
+                    ).transform(lambda part: part.ffill().bfill())
+                else:
+                    X = X.ffill().bfill()
             changes_made["missing_filled"] = n_missing
 
         # 5. Set frequency explicitly on index (reindex already did; ffill/bfill keep it)
@@ -2274,21 +2732,41 @@ class Executor:
         # Generate new handle
         new_handle = f"data_{uuid.uuid4().hex[:8]}"
 
+        supervised = _is_supervised_panel_info({"y": y, "X": X})
+        panel_named_meta = {
+            **data_info["metadata"],
+            "formatted": True,
+            "frequency": _get_index_frequency_metadata(
+                y.index,
+                fallback=changes_made.get("frequency") or original_frequency,
+            ),
+            "missing_values": _missing_values_report(y, X),
+        }
+        if supervised:
+            x_time = _panel_time_values(X)
+            panel_named_meta["rows"] = len(X)
+            panel_named_meta["n_instances"] = len(y)
+            panel_named_meta["start_date"] = str(x_time.min()) if x_time is not None else None
+            panel_named_meta["end_date"] = str(x_time.max()) if x_time is not None else None
+        elif isinstance(y.index, pd.MultiIndex):
+            y_time = _panel_time_values(y)
+            panel_named_meta["rows"] = len(y)
+            panel_named_meta["n_instances"] = y.index.droplevel(-1).nunique()
+            panel_named_meta["start_date"] = str(y_time.min()) if y_time is not None else None
+            panel_named_meta["end_date"] = str(y_time.max()) if y_time is not None else None
+        else:
+            panel_named_meta["rows"] = len(y)
+            try:
+                panel_named_meta["start_date"] = str(y.index.min())
+                panel_named_meta["end_date"] = str(y.index.max())
+            except Exception:
+                panel_named_meta["start_date"] = None
+                panel_named_meta["end_date"] = None
+
         new_data = {
             "y": y,
             "X": X,
-            "metadata": {
-                **data_info["metadata"],
-                "formatted": True,
-                "frequency": _get_index_frequency_metadata(
-                    y.index,
-                    fallback=changes_made.get("frequency") or original_frequency,
-                ),
-                "rows": len(y),
-                "start_date": str(y.index.min()),
-                "end_date": str(y.index.max()),
-                "missing_values": _missing_values_report(y, X),
-            },
+            "metadata": panel_named_meta,
             "validation": data_info.get("validation", {}),
             "config": data_info.get("config", {}),
             "original_handle": data_handle,

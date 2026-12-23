@@ -185,7 +185,9 @@ mode instead of a raw `NotImplementedError`.
 
 The full result is also registered as a **data handle** and returned as
 `prediction_handle` (metadata `source: "prediction"`, plus `estimator_handle`,
-`mode`, `horizon`, `cutoff`). Use it like any other handle: `plot_series` it next
+`mode`, `horizon`, `cutoff`). For classifiers/regressors `X_handle` (or a test
+handle in `y_handle`) supplies the feature panel to score; `predictions` is keyed
+by instance id. Use it like any other handle: `plot_series` it next
 to the train/test handles, `save_data` it to a file, `inspect_data` it, or score
 it with `call_method` on a metric, e.g.
 `{"y_true_data_handle": "<test handle>", "y_pred_data_handle": "<prediction_handle>"}`.
@@ -228,15 +230,24 @@ before retrying the training call.
 
 ### `evaluate`
 
-Cross-validate a forecaster with expanding-window CV. Each fold trains on an
-expanding window and scores the `fh` steps after its cutoff; cutoffs advance by
-`step_length`. Without `initial_window`, exactly `cv_folds` folds are run, the
-last one ending at the final observation. The response reports `cv_folds_run`,
-the `initial_window`, `fh` and `step_length` actually used, and
-`cv_folds_requested` only when `cv_folds` drove the fold count (i.e. when
-`initial_window` was not set). Invalid fold geometry is rejected before a
-background job starts or a dense horizon is allocated. The maximum step in
-`fh` must not exceed `SKTIME_MCP_MAX_HORIZON` (default `10000`).
+Cross-validate an estimator with real held-out folds. For forecasters this is
+expanding-window CV: each fold trains on an expanding window and scores the `fh`
+steps after its cutoff; cutoffs advance by `step_length`. Without
+`initial_window`, exactly `cv_folds` folds are run, the last one ending at the
+final observation. The response reports `cv_folds_run`, the `initial_window`,
+`fh` and `step_length` actually used, and `cv_folds_requested` only when
+`cv_folds` drove the fold count. Invalid fold geometry is rejected before a
+background job starts or a dense horizon is allocated. The maximum step in `fh`
+must not exceed `SKTIME_MCP_MAX_HORIZON` (default `10000`).
+
+For classifiers and regressors, CV folds are **whole held-out instances** of a
+feature panel. The response reports `task` (`classification`/`regression`),
+`metrics` and `summary` with task-appropriate metrics (`accuracy`,
+`balanced_accuracy`, `f1_macro`; or `mae`, `mse`, `rmse`, `r2`), per-fold
+`fold_results` with train/test instances, and out-of-fold `predictions` keyed
+by instance id. Pass `y` as a supervised-panel handle (its stored feature panel
+is used automatically), or as a classification/regression demo dataset (its
+own panel is used when `X` is omitted). `metric` may name one of those metrics.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
@@ -267,10 +278,10 @@ Supported `config.type` values:
 
 | `type` | Additional keys |
 | :--- | :--- |
-| `pandas` | `data`, `time_column`, `target_column` |
-| `file` | `path` (CSV / `.xlsx` / Parquet), `time_column`, `target_column` |
-| `sql` | connection and query keys, `time_column`, `target_column` |
-| `url` | `path`/URL, `time_column`, `target_column` |
+| `pandas` | `data`, `time_column`, `instance_column`/`instance_columns`, `target_column`, `exog_columns`, `task` |
+| `file` | `path` (CSV / `.xlsx` / Parquet), `time_column`, `instance_column`/`instance_columns`, `target_column`, `exog_columns`, `task` |
+| `sql` | connection and query keys, `time_column`, `instance_column`/`instance_columns`, `target_column`, `exog_columns`, `task` |
+| `url` | `url`, `time_column`, `instance_column`/`instance_columns`, `target_column`, `exog_columns`, `task` |
 
 ```json
 {
@@ -278,6 +289,41 @@ Supported `config.type` values:
   "path": "/data/sales.csv",
   "time_column": "date",
   "target_column": "revenue"
+}
+```
+
+#### Panels and supervised panel data
+
+Give **explicit instance and time keys** for multi-instance data: either
+`instance_columns: ["region", "item"]` with `time_column: "date"`, or the legacy
+`time_column: ["region", "item", "date"]` (the last level is always time).
+All other columns must be assigned to one role: `target_column` (alias
+`label_column`) and `exog_columns` (alias `feature_columns`); a column listed in
+both is rejected. Missing key/target/exog columns return a structured error.
+The loading result preserves every instance level and the temporal level as a
+MultiIndex; duplicate timestamps are checked on the full `(instance, time)` key,
+so the same date in different instances is not a duplicate.
+
+If `target_column` is constant within each instance (or `task` is
+`"classification"`/`"regression"`), the handle is a **supervised panel**: `y` is
+the per-instance label vector indexed by the instance key(s) and `X` is the
+feature panel. Otherwise `y` is a multi-instance time series and `X` holds the
+exogenous columns. For panel targets `split_data` splits each instance
+temporally; for supervised panels it splits whole instances.
+
+```json
+{
+  "type": "pandas",
+  "data": {
+    "item": ["s0", "s0", "s1", "s1"],
+    "time": ["2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02"],
+    "value": [1.0, 2.0, 3.0, 4.0],
+    "label": ["A", "A", "B", "B"]
+  },
+  "instance_column": "item",
+  "time_column": "time",
+  "target_column": "label",
+  "exog_columns": ["value"]
 }
 ```
 
@@ -294,16 +340,23 @@ hierarchical index is described as a one-column table.
 
 ### `split_data`
 
-Split a series into temporal train/test handles. Provide **exactly one** of
-`test_size` or `fh`.
+Split a handle into train/test handles. Single series and panel targets split
+temporally (provide **exactly one** of `test_size` or `fh`). Supervised panels
+(feature panel + labels) split **by instance** with `test_size`, keeping labels
+aligned and preserving unequal series lengths; `fh` is rejected for them.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `data_handle` | string | ✅ | Handle to split. |
 | `test_size` | number | — | Hold-out fraction, exclusive range `(0.0, 1.0)`. The test count is rounded up, as in sktime, and must leave at least one training observation. Mutually exclusive with `fh`. |
 | `fh` | int or list | — | Integer: hold out that many final steps. List: holds out `max(fh)` steps — `fh=[1,5,10]` reserves 10. Mutually exclusive with `test_size`. |
+| `random_state` | integer | — | Seed for supervised-panel instance splits (default `0`). |
 
-Returns `train_handle` and `test_handle`.
+Returns `train_handle`, `test_handle`, `cutoff`, `train_size`, and `n_test`.
+Panel splits also return `split_type` (`instance` or `panel_temporal`);
+instance splits also return
+`train_instances`, `test_instances`, `train_rows`, `test_rows` and instance
+counts. Both split handles keep the full index levels and `y`/`X` alignment.
 
 ### `transform_data`
 
@@ -319,6 +372,8 @@ Returns a **new** handle; the input handle is unchanged.
 | `to_mtype` | string | — | — | *(convert, required)* Target mtype, e.g. `pd.DataFrame`, `pd.Series`, `np.ndarray`. |
 
 `action="format"` also fills index gaps and reports what it did in `changes_applied`.
+Panels keep all instance and time index levels; duplicates and missing values
+are handled on the full index, never by collapsing instances.
 
 ### `save_data`
 
@@ -337,13 +392,17 @@ The format comes from the `format` argument, **not** the file extension.
 Writing to `out.parquet` with the default `format` produces a CSV.
 ```
 
-CSV and JSON write the time index as a column named after the index
-(`time` when the index is unnamed, `time_index` if that name is already a
-data column). The response reports it as `time_column`; pass that value back
-as `load_data_source`'s `time_column` to reload the file with its time index.
-A MultiIndex becomes one column per level, listed in `index_columns`.
-Parquet keeps the index in the file itself (`time_column` is `null`) and is
-reloaded without `time_column`.
+CSV and JSON write every index level as a column. The response reports
+`time_column` (the last level) and `instance_columns` (the earlier levels, empty
+for single-series data); pass them back with `target_column` and reuse the
+original `exog_columns` list as `load_data_source`'s `instance_columns`/
+`time_column` to reload a panel with its levels. For supervised panels the
+per-instance labels are written as the data
+column reported in `target_column`. A single-series MultiIndex also lists all
+levels in `index_columns`. Parquet keeps the index in the file itself
+(`time_column`/`instance_columns` empty/null) and is reloaded without key
+arguments (still pass `target_column` and the original `exog_columns` for
+supervised data).
 
 ### `release_data_handle`
 

@@ -11,6 +11,45 @@ from typing import Any
 import pandas as pd
 
 
+def _column_list(value: Any) -> list[str]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        return [value]
+    return list(value)
+
+
+def resolve_index_columns(config: dict[str, Any]) -> tuple[list[str], str | None, list[str]]:
+    """Resolve explicit instance and time keys from a data-source config.
+
+    Accepts ``instance_column``/``instance_columns`` plus ``time_column``, and the
+    legacy form where ``time_column`` is a list of all index levels with the
+    temporal level last. Returns ``(instance_columns, time_column, index_columns)``.
+    """
+    inst_raw = config.get("instance_columns", config.get("instance_column"))
+    time_raw = config.get("time_column")
+    inst = _column_list(inst_raw)
+    if isinstance(time_raw, list):
+        if not time_raw:
+            raise ValueError("time_column must not be an empty list")
+        time_col = time_raw[-1]
+        keys = [*inst, *[c for c in time_raw if c not in inst]]
+        instance_cols = [c for c in keys if c != time_col]
+        return instance_cols, time_col, keys
+    time_col = time_raw if time_raw not in (None, "") else None
+    if inst:
+        if time_col is None:
+            raise ValueError(
+                "A panel/indexed load needs an explicit 'time_column' alongside "
+                "'instance_column'/'instance_columns'."
+            )
+        keys = [*inst, time_col]
+        return inst, time_col, keys
+    if time_col is not None:
+        return [], time_col, [time_col]
+    return [], None, []
+
+
 def coerce_time_index(
     df: pd.DataFrame, time_column: str | list[str] | None
 ) -> tuple[pd.DataFrame, list[str]]:
@@ -109,6 +148,68 @@ def coerce_time_index(
     converted.name = index.name
     df.index = converted
     return df, notes
+
+
+def coerce_panel_index(
+    df: pd.DataFrame,
+    config: dict[str, Any],
+    *,
+    parse_time: bool = True,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Apply explicit instance/time keys, coercing the time level to a time index.
+
+    Panel data keeps every instance and the time level in a MultiIndex; the
+    coercion works on the last level so integer times stay integer and date-like
+    strings become datetimes without disturbing the instance levels.
+    """
+    instance_cols, time_col, keys = resolve_index_columns(config)
+    if not keys:
+        return df, []
+
+    missing_inst = [c for c in instance_cols if c not in df.columns and c not in df.index.names]
+    if missing_inst:
+        raise ValueError(
+            f"Instance column(s) {missing_inst!r} not found in data. "
+            f"Available columns: {list(df.columns)!r}."
+        )
+    if time_col is not None and time_col not in df.columns and time_col not in df.index.names:
+        available = ", ".join(repr(c) for c in df.columns)
+        raise ValueError(
+            f"Time column {time_col!r} not found in data. Available columns: [{available}]"
+        )
+
+    if list(df.index.names) == keys or (len(keys) == 1 and df.index.name == keys[0]):
+        pass
+    elif isinstance(df.index, pd.MultiIndex) and all(k in df.index.names for k in keys):
+        df = df.reorder_levels(keys)
+    else:
+        df = df.set_index(keys)
+
+    if isinstance(df.index, pd.MultiIndex):
+        instance_frame = df.index.to_frame(index=False).iloc[:, :-1]
+        if instance_frame.isna().any().any():
+            raise ValueError("Instance keys must not contain missing values.")
+
+    if not parse_time or time_col is None:
+        return df, []
+
+    if isinstance(df.index, pd.MultiIndex):
+        levels = [df.index.get_level_values(i) for i in range(df.index.nlevels)]
+        time_values = levels[-1]
+        kind = pd.api.types.infer_dtype(time_values, skipna=True)
+        if kind == "period":
+            new_time = pd.PeriodIndex(time_values, name=time_col)
+            warnings: list[str] = []
+        else:
+            temp = pd.DataFrame({"__time__": time_values})
+            temp, warnings = coerce_time_index(temp, "__time__")
+            new_time = temp.index
+        new_index = pd.MultiIndex.from_arrays([*levels[:-1], new_time], names=keys)
+        df = df.copy()
+        df.index = new_index
+        return df, warnings
+
+    return coerce_time_index(df, time_col)
 
 
 def check_frequency_alignment(index: pd.Index, freq: str) -> None:
@@ -211,49 +312,141 @@ class DataSourceAdapter(ABC):
         """
         pass
 
+    def _add_metadata_warning(self, message: str) -> None:
+        if not hasattr(self, "_metadata") or self._metadata is None:
+            self._metadata = {}
+        val = self._metadata.setdefault("validation", {"valid": True, "errors": [], "warnings": []})
+        if isinstance(val, dict) and "warnings" in val:
+            val["warnings"].append(message)
+
+    @staticmethod
+    def _infer_supervised_task(labels: pd.Series, configured: str | None) -> str:
+        if configured in ("classification", "regression", "forecasting"):
+            return configured
+        try:
+            from sklearn.utils.multiclass import type_of_target
+
+            target_kind = type_of_target(labels.dropna())
+            if target_kind == "continuous":
+                return "regression"
+            if target_kind in ("binary", "multiclass"):
+                return "classification"
+        except Exception:
+            pass
+        if pd.api.types.is_numeric_dtype(labels) and labels.nunique() > 10:
+            return "regression"
+        return "classification"
+
     def to_sktime_format(self, data: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame | None]:
         """
         Convert to sktime format (y, X).
 
-        Args:
-            data: DataFrame to convert
-
-        Returns:
-            Tuple of (y, X) where:
-            - y: Target time series (pd.Series with DatetimeIndex)
-            - X: Exogenous variables (pd.DataFrame, optional)
+        Long-format panel data with explicit instance and time keys becomes a
+        MultiIndex panel. If a target column is constant per instance (or the
+        config declares ``task="classification"``/``"regression"``), it is a
+        supervised panel: ``y`` is the per-instance label vector and ``X`` is the
+        feature panel. Otherwise the target stays a multi-instance time series.
         """
-        # Get target column from config
-        target_col = self.config.get("target_column")
-        exog_cols = self.config.get("exog_columns", [])
+        target_col = self.config.get("target_column", self.config.get("label_column"))
+        exog_cols = self.config.get(
+            "exog_columns", self.config.get("feature_columns", self.config.get("exog_col"))
+        )
+        if exog_cols is None:
+            exog_cols = []
         if isinstance(exog_cols, str):
             # A bare string would otherwise be iterated per character (#556 / F-37)
             exog_cols = [exog_cols]
 
-        if target_col is not None and target_col not in data.columns:
-            available_columns = ", ".join(repr(col) for col in data.columns)
+        target_cols = (
+            list(target_col)
+            if isinstance(target_col, (list, tuple))
+            else ([target_col] if target_col is not None else [])
+        )
+        if target_cols:
+            missing_target = [c for c in target_cols if c not in data.columns]
+            if missing_target:
+                available_columns = ", ".join(repr(col) for col in data.columns)
+                shown = target_col if not isinstance(target_col, (list, tuple)) else missing_target
+                raise ValueError(
+                    f"Target column {shown!r} not found in data. "
+                    f"Available columns: [{available_columns}]"
+                )
+        if exog_cols:
+            missing_exog_cols = [col for col in exog_cols if col not in data.columns]
+            if missing_exog_cols:
+                available_columns = ", ".join(repr(col) for col in data.columns)
+                raise ValueError(
+                    f"Exogenous column(s) not found in data: {missing_exog_cols!r}. "
+                    f"Available columns: [{available_columns}]"
+                )
+            overlap = [c for c in target_cols if c in exog_cols]
+            if overlap:
+                raise ValueError(
+                    f"Column(s) {overlap!r} are both target and exogenous; "
+                    "assign each column one role."
+                )
+
+        configured_task = self.config.get("task") or self.config.get("problem_type")
+        if configured_task is not None and configured_task not in (
+            "forecasting",
+            "classification",
+            "regression",
+            "supervised",
+        ):
             raise ValueError(
-                f"Target column {target_col!r} not found in data. "
-                f"Available columns: [{available_columns}]"
+                f"Unknown task {configured_task!r}; expected 'forecasting', "
+                "'classification' or 'regression'."
             )
 
-        if target_col is not None:
-            y = data[target_col]
-
-            # Get exogenous variables if specified
-            if exog_cols:
-                missing_exog_cols = [col for col in exog_cols if col not in data.columns]
-                if missing_exog_cols:
-                    available_columns = ", ".join(repr(col) for col in data.columns)
+        panel_index = isinstance(data.index, pd.MultiIndex) and data.index.nlevels >= 2
+        if target_cols and panel_index and len(target_cols) == 1:
+            target_name = target_cols[0]
+            series = data[target_name]
+            instance_levels = list(range(data.index.nlevels - 1))
+            grouped = series.groupby(
+                level=instance_levels, sort=False, observed=True
+            )
+            counts = grouped.count()
+            consistent = (grouped.nunique(dropna=True) <= 1).all()
+            has_labels = bool((counts > 0).all())
+            supervised = configured_task in ("classification", "regression", "supervised")
+            if not supervised and configured_task != "forecasting":
+                supervised = bool(consistent and has_labels)
+            if supervised:
+                if not (consistent and has_labels):
                     raise ValueError(
-                        f"Exogenous column(s) not found in data: {missing_exog_cols!r}. "
-                        f"Available columns: [{available_columns}]"
+                        f"Target label column {target_name!r} must have exactly one non-null "
+                        "value per instance for supervised panel data."
                     )
+                labels = grouped.first()
+                labels.name = target_name
+                if exog_cols:
+                    X = data[exog_cols]
+                else:
+                    other_cols = [c for c in data.columns if c != target_name]
+                    if not other_cols:
+                        raise ValueError(
+                            f"Supervised panel data needs at least one feature/exogenous "
+                            f"column besides target {target_name!r}."
+                        )
+                    X = data[other_cols]
+                task = self._infer_supervised_task(labels, configured_task)
+                if hasattr(self, "_metadata") and isinstance(self._metadata, dict):
+                    names = list(data.index.names)
+                    self._metadata["task"] = task
+                    self._metadata["index_columns"] = names
+                    self._metadata["instance_columns"] = names[:-1]
+                    self._metadata["time_column"] = names[-1]
+                    self._metadata["target_column"] = target_name
+                    self._metadata["exog_columns"] = list(X.columns)
+                return labels, X
 
+        if target_cols:
+            y = data[target_cols[0]] if len(target_cols) == 1 else data[target_cols]
+            if exog_cols:
                 X = data[exog_cols]
             else:
-                # Use all columns except target as exogenous
-                other_cols = [col for col in data.columns if col != target_col]
+                other_cols = [col for col in data.columns if col not in target_cols]
                 X = data[other_cols] if other_cols else None
         else:
             # Default: first column is target, rest are exogenous
@@ -263,22 +456,21 @@ class DataSourceAdapter(ABC):
             else:
                 y = data.iloc[:, 0]
                 X = data.iloc[:, 1:]
+                self._add_metadata_warning(
+                    f"Target column not specified. Defaulting to first column "
+                    f"'{data.columns[0]}'. If this is a time index or feature, "
+                    "please specify 'target_column' in config."
+                )
 
-                # Add a guideline warning if we're defaulting with multiple columns
-                if not hasattr(self, "_metadata") or self._metadata is None:
-                    self._metadata = {}
-
-                if "validation" not in self._metadata:
-                    self._metadata["validation"] = {"valid": True, "errors": [], "warnings": []}
-
-                # Ensure it's a dict and has warnings list
-                val = self._metadata["validation"]
-                if isinstance(val, dict) and "warnings" in val:
-                    val["warnings"].append(
-                        f"Target column not specified. Defaulting to first column '{data.columns[0]}'. "
-                        "If this is a time index or feature, please specify 'target_column' in config."
-                    )
-
+        if hasattr(self, "_metadata") and isinstance(self._metadata, dict):
+            if panel_index:
+                names = list(data.index.names)
+                self._metadata["index_columns"] = names
+                self._metadata["instance_columns"] = names[:-1]
+                self._metadata["time_column"] = names[-1]
+                self._metadata.setdefault("task", configured_task or "forecasting")
+            elif isinstance(data.index, pd.Index) and len(data.index.names) == 1:
+                self._metadata["time_column"] = data.index.name
         return y, X
 
     def get_metadata(self) -> dict[str, Any]:
