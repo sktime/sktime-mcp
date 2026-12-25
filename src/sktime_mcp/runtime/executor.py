@@ -785,38 +785,54 @@ class Executor:
             ),
         }
 
+    @staticmethod
+    def _object_types(instance: Any) -> list[str]:
+        """Return ``object_type`` as a list, including list-valued tags."""
+        obj_type = getattr(instance, "get_class_tag", lambda *_: "")("object_type", "")
+        if isinstance(obj_type, (list, tuple)):
+            return [str(tag) for tag in obj_type if tag]
+        if obj_type:
+            return [str(obj_type)]
+        return []
+
     def _resolve_call_method_data_handle(
         self, instance: Any, handle_id: str, actual_key: str
     ) -> dict[str, Any]:
         """Resolve a ``*_data_handle`` kwarg to the series ``call_method`` should inject.
 
         ``y_data_handle`` (and metric keys such as ``y_true_data_handle``) always
-        inject the handle's target. ``X_data_handle`` follows the estimator's
-        native ``X``:
+        inject the handle's target. ``X_data_handle`` and ``X_pred_data_handle``
+        follow the estimator's native ``X``:
 
         - forecasters take exogenous columns, never the target (the same F-05
           contract as ``fit`` / ``predict``);
-        - transformers and detectors operate on the series MCP stores as ``y``;
+        - transformers, detectors, reconcilers and parameter fitters operate on
+          the series MCP stores as ``y``;
         - classifiers, regressors and clusterers take stored features when the
           handle has them, otherwise the series stored as ``y``.
         """
         info = self._data_handles[handle_id]
-        if actual_key != "X":
+        if actual_key not in ("X", "X_pred"):
             return {"success": True, "data": info["y"]}
 
-        obj_type = getattr(instance, "get_class_tag", lambda *_: "")("object_type", "")
+        obj_types = self._object_types(instance)
         stored_x = info.get("X")
 
-        if obj_type in ("transformer", "detector"):
+        if any(tag in obj_types for tag in ("transformer", "detector", "param_est", "reconciler")):
             return {"success": True, "data": info["y"]}
 
-        if obj_type == "forecaster":
+        if "forecaster" in obj_types:
             if stored_x is None:
                 return self._no_exog_error(handle_id)
             return {"success": True, "data": stored_x}
 
-        if stored_x is not None:
-            return {"success": True, "data": stored_x}
+        if any(
+            tag in obj_types for tag in ("classifier", "regressor", "clusterer", "early_classifier")
+        ):
+            if stored_x is not None:
+                return {"success": True, "data": stored_x}
+            return {"success": True, "data": info["y"]}
+
         return {"success": True, "data": info["y"]}
 
     def _no_dataset_exog_error(self, name: str) -> dict[str, Any]:
@@ -1625,7 +1641,7 @@ class Executor:
                     # Replace the kwarg with the actual data (e.g. y_dataset -> y);
                     # the prefix selects the dataset component
                     actual_key = k.replace("_dataset", "")
-                    if actual_key == "X":
+                    if actual_key in ("X", "X_pred"):
                         if data_res["X"] is None:
                             return self._no_dataset_exog_error(v)
                         value = data_res["X"]

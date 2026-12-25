@@ -717,8 +717,8 @@ def get_tools() -> list[Tool]:
                         "type": "object",
                         "description": "Dictionary of keyword arguments to pass to the method. "
                         "Pass '_dataset' or '_data_handle' as suffixes in keys to inject memory data "
-                        "(e.g., {'y_dataset': 'airline'}). For a forecaster, 'X_data_handle' injects "
-                        "that handle's exogenous columns, not its target series.",
+                        "(e.g., {'y_dataset': 'airline'}). For a forecaster, 'X_data_handle' and "
+                        "'X_pred_data_handle' inject that handle's exogenous columns, not its target series.",
                     },
                 },
                 "required": ["handle_id", "method_name"],
