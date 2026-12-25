@@ -267,6 +267,11 @@ def _candidate_frequencies(index: pd.DatetimeIndex, most_common_diff: pd.Timedel
     Every candidate is later checked with ``index.isin(pd.date_range(...))``;
     nothing here is trusted on its own.
     """
+    # A complete index names its own frequency; the windows are only for gaps.
+    whole = pd.infer_freq(index) if len(index) >= 3 else None
+    if whole is not None:
+        return [whole]
+
     candidates: list[Any] = []
     inferred = _infer_freq_from_regular_window(index)
     if inferred is not None and _step_matches_interval(index, inferred, most_common_diff):

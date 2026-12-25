@@ -10,6 +10,7 @@ otherwise the series is left untouched with a ``frequency_warning``.
 """
 
 import pandas as pd
+import pytest
 
 from sktime_mcp.runtime.executor import get_executor
 from sktime_mcp.tools.inspect_data import inspect_data_tool
@@ -244,3 +245,21 @@ class TestFinerCandidateRejected:
             assert "does not align" in res["changes_made"]["frequency_warning"]
         finally:
             _pop(ex, res["data_handle"])
+
+
+@pytest.mark.parametrize("day", [1, 2, 3, 4, 5])  # 2024-01-01 is a Monday
+def test_weekday_csv_gets_no_weekend_rows(tmp_path, day):
+    path = tmp_path / "prices.csv"
+    dates = pd.bdate_range(f"2024-01-0{day}", periods=40)
+    pd.DataFrame({"date": dates, "close": range(40)}).to_csv(path, index=False)
+
+    ex = get_executor()
+    res = ex.load_data_source({"type": "file", "path": str(path), "time_column": "date"})
+
+    assert res["metadata"]["rows"] == 40
+    assert res["changes_made"]["frequency"] == "B"
+    y = ex._data_handles[res["data_handle"]]["y"]
+    assert len(y) == 40
+    assert y.index.freqstr == "B"
+    _assert_values_preserved(y, dates, range(40))
+    _pop(ex, res["data_handle"])
