@@ -105,6 +105,12 @@ def split_data_tool(
         if cap_error:
             return {"success": False, "error": cap_error.replace("horizon=", "fh=", 1)}
 
+    if executor._max_data_handles < 2:
+        return {
+            "success": False,
+            "error": "Splitting requires SKTIME_MCP_MAX_DATA_HANDLES to be at least 2.",
+        }
+
     data_info = executor._data_handles[data_handle]
     y = data_info["y"]
     X = data_info.get("X")

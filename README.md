@@ -273,7 +273,7 @@ The server can be configured via environment variables:
 | `SKTIME_MCP_HTTP_ALLOWED_HOSTS` | Comma-separated `Host` header values the HTTP/SSE app accepts (DNS-rebinding protection) | `"127.0.0.1,127.0.0.1:*,localhost,localhost:*"` |
 | `SKTIME_MCP_HTTP_ALLOWED_ORIGINS` | Comma-separated `Origin` values the HTTP/SSE app accepts, also used as the CORS allow-list | (None) |
 | `SKTIME_MCP_MAX_HORIZON` | Maximum forecast horizon (steps) for `predict` / `split_data` / `evaluate`; larger requests are rejected up front | `10000` |
-| `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before eviction; minimum `1` | `50` |
+| `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before eviction; minimum `1`. `split_data` needs at least `2`, and at exactly `2` it evicts the source handle | `50` |
 | `SKTIME_MCP_MAX_RESPONSE_TOKENS` | Response token budget; `0` means unlimited | `0` |
 
 Integer settings are validated on every read. Invalid values produce a warning and use the default.

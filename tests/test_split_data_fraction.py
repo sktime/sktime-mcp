@@ -62,3 +62,19 @@ def test_fractional_split_rejects_empty_training_set(monkeypatch: pytest.MonkeyP
     assert result["success"] is False
     assert "Test set would be 11 samples" in result["error"]
     assert list(executor._data_handles) == ["source"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_split_respects_handle_limit(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
+    monkeypatch.setenv("SKTIME_MCP_MAX_DATA_HANDLES", str(limit))
+    executor, _, _ = _register_series(monkeypatch, n_rows=11, with_exog=False)
+
+    result = split_data_tool("source", test_size=0.2)
+
+    if limit == 1:
+        assert result["success"] is False
+        assert "SKTIME_MCP_MAX_DATA_HANDLES" in result["error"]
+        assert list(executor._data_handles) == ["source"]
+    else:
+        assert result["success"], result
+        assert set(executor._data_handles) == {result["train_handle"], result["test_handle"]}
