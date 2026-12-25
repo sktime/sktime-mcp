@@ -324,7 +324,8 @@ Returns a **new** handle; the input handle is unchanged.
 
 Writes the target `y` and any exogenous `X` behind a handle to one file,
 creating parent directories as needed. A Series used as exogenous data is
-written as one column, named `exog` when the Series has no name.
+written as one column. A Series without a name is saved as `exog`, or `exog_2`
+if the target already uses that name.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |

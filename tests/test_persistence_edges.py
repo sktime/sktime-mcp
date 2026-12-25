@@ -339,3 +339,15 @@ def test_save_data_keeps_series_exog(register_handle, tmp_path, name):
     result = save_data_tool(handle, str(path), format="csv")
     assert result["success"], result
     assert pd.read_csv(path)[str("exog" if name is None else name)].tolist() == [10, 20]
+
+
+@pytest.mark.parametrize("fmt", ["csv", "json"])
+def test_save_data_unnamed_exog_gets_a_free_name(register_handle, tmp_path, fmt):
+    index = pd.RangeIndex(2)
+    y = pd.Series([1, 2], index=index, name="exog")
+    handle = register_handle("exog_name_taken", y, pd.Series([10, 20], index=index))
+    path = tmp_path / f"series.{fmt}"
+    result = save_data_tool(handle, str(path), format=fmt)
+    assert result["success"], result
+    saved = pd.read_csv(path) if fmt == "csv" else pd.read_json(path)
+    assert saved[["exog", "exog_2"]].to_numpy().tolist() == [[1, 10], [2, 20]]

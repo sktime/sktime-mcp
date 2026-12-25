@@ -145,7 +145,13 @@ def save_data_tool(
             df = pd.DataFrame(y, columns=["target"])
 
         if isinstance(X, pd.Series):
-            X = X.to_frame(name="exog" if X.name is None else X.name)
+            name, n = X.name, 1
+            if name is None:
+                name = "exog"
+                while name in df.columns:
+                    n += 1
+                    name = f"exog_{n}"
+            X = X.to_frame(name=name)
         if isinstance(X, pd.DataFrame):
             df = pd.concat([df, X], axis=1)
 
