@@ -79,7 +79,7 @@ class TestResolveModelPath:
         from sktime_mcp.tools.save_model import resolve_model_path
 
         resolved = resolve_model_path("relative_model_dir")
-        assert resolved == str(Path.cwd() / "relative_model_dir")
+        assert resolved == str(Path.cwd().resolve() / "relative_model_dir")
 
     def test_mlflow_uris_untouched(self):
         from sktime_mcp.tools.save_model import resolve_model_path
