@@ -785,6 +785,40 @@ class Executor:
             ),
         }
 
+    def _resolve_call_method_data_handle(
+        self, instance: Any, handle_id: str, actual_key: str
+    ) -> dict[str, Any]:
+        """Resolve a ``*_data_handle`` kwarg to the series ``call_method`` should inject.
+
+        ``y_data_handle`` (and metric keys such as ``y_true_data_handle``) always
+        inject the handle's target. ``X_data_handle`` follows the estimator's
+        native ``X``:
+
+        - forecasters take exogenous columns, never the target (the same F-05
+          contract as ``fit`` / ``predict``);
+        - transformers and detectors operate on the series MCP stores as ``y``;
+        - classifiers, regressors and clusterers take stored features when the
+          handle has them, otherwise the series stored as ``y``.
+        """
+        info = self._data_handles[handle_id]
+        if actual_key != "X":
+            return {"success": True, "data": info["y"]}
+
+        obj_type = getattr(instance, "get_class_tag", lambda *_: "")("object_type", "")
+        stored_x = info.get("X")
+
+        if obj_type in ("transformer", "detector"):
+            return {"success": True, "data": info["y"]}
+
+        if obj_type == "forecaster":
+            if stored_x is None:
+                return self._no_exog_error(handle_id)
+            return {"success": True, "data": stored_x}
+
+        if stored_x is not None:
+            return {"success": True, "data": stored_x}
+        return {"success": True, "data": info["y"]}
+
     def _no_dataset_exog_error(self, name: str) -> dict[str, Any]:
         """Error body for a demo dataset used as X that carries no exogenous data."""
         return {
@@ -1600,12 +1634,14 @@ class Executor:
                     kwargs[actual_key] = value
                     del kwargs[k]
                 elif k.endswith("_data_handle") and isinstance(v, str):
-                    if v in self._data_handles:
-                        actual_key = k.replace("_data_handle", "")
-                        kwargs[actual_key] = self._data_handles[v]["y"]
-                        del kwargs[k]
-                    else:
+                    if v not in self._data_handles:
                         return {"success": False, "error": f"Unknown data handle: {v}"}
+                    actual_key = k.replace("_data_handle", "")
+                    resolved = self._resolve_call_method_data_handle(instance, v, actual_key)
+                    if not resolved.get("success"):
+                        return resolved
+                    kwargs[actual_key] = resolved["data"]
+                    del kwargs[k]
 
             if method_name in ("fit", "update"):
                 # Native training mutates the estimator just like the fit and update tools.
