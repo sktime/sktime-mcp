@@ -122,3 +122,16 @@ class TestExecutorDataIntegration:
 
         cleanup = executor.release_data_handle(result["data_handle"])
         assert cleanup["success"]
+
+
+class TestFileAdapterHomeFolder:
+    """A path starting with ~ means the user's home folder."""
+
+    def test_loads_csv_from_home_folder(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        (tmp_path / "sales.csv").write_text("date,sales\n2026-01-01,1\n2026-01-02,2\n")
+
+        data = FileAdapter({"path": "~/sales.csv", "time_column": "date"}).load()
+
+        assert data["sales"].tolist() == [1, 2]

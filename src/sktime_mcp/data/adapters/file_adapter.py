@@ -55,7 +55,7 @@ class FileAdapter(DataSourceAdapter):
         if not path_str:
             raise ValueError("Config must contain 'path' key")
 
-        path = Path(path_str)
+        path = Path(path_str).expanduser()
 
         if not path.exists():
             raise FileNotFoundError(f"File not found: {path}")
