@@ -258,4 +258,8 @@ def test_weekday_csv_gets_no_weekend_rows(tmp_path, day):
 
     assert res["metadata"]["rows"] == 40
     assert res["changes_made"]["frequency"] == "B"
+    y = ex._data_handles[res["data_handle"]]["y"]
+    assert len(y) == 40
+    assert y.index.freqstr == "B"
+    _assert_values_preserved(y, dates, range(40))
     _pop(ex, res["data_handle"])
