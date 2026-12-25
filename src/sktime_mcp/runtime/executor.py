@@ -2184,9 +2184,19 @@ class Executor:
         # 2. Sort by index (report it, like the other repairs — NB-08)
         if not y.index.is_monotonic_increasing:
             changes_made["sorted"] = True
-        y = y.sort_index()
+        # A stable sort keeps rows that share a timestamp in their original order.
+        y = y.sort_index(kind="stable")
         if X is not None:
-            X = X.sort_index()
+            X = X.sort_index(kind="stable")
+            has_duplicates = not (y.index.is_unique and X.index.is_unique)
+            if has_duplicates and not y.index.equals(X.index):
+                return {
+                    "success": False,
+                    "error": (
+                        "y and X have different duplicate timestamps, "
+                        "so their rows cannot be matched."
+                    ),
+                }
 
         # 3. Infer and set frequency. Only a DatetimeIndex without a freq needs
         # this (a PeriodIndex always carries one). Every candidate frequency is
@@ -2200,9 +2210,7 @@ class Executor:
             and y.index.freq is None
             and len(y) > 1
         )
-        if should_infer_freq and (
-            not y.index.is_unique or (X is not None and not X.index.is_unique)
-        ):
+        if should_infer_freq and not y.index.is_unique:
             changes_made["frequency_warning"] = (
                 "Reindexing skipped because duplicate timestamps were kept."
             )
