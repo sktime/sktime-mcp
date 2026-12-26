@@ -257,6 +257,8 @@ background job starts or a dense horizon is allocated. The maximum step in
 ### `load_data_source`
 
 Load data into a `data_…` handle. The `config` object must carry a `type` key.
+Monthly series are stored with a `PeriodIndex` so seasonal forecasters can
+predict; weekly and business-day series keep their original timestamps.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |

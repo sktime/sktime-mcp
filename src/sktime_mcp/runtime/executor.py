@@ -193,6 +193,11 @@ def _to_period_index_if_possible(obj: Any) -> Any:
     argument so pandas maps the offset to its period alias (MS -> "M"); passing
     the offset string back in would re-raise the same error.
 
+    Weekly and business-day indexes stay as ``DatetimeIndex``. ``W-MON``
+    periods stringify as ranges that start before the observation
+    (``2024-01-01`` -> ``2023-12-26/2024-01-01``), and ``PeriodDtype[B]`` is
+    deprecated. Seasonal weekly fits already work on a ``DatetimeIndex``.
+
     No-op for non-datetime indexes, ``PeriodIndex`` already, or an index with no
     determinable frequency.
     """
@@ -207,6 +212,12 @@ def _to_period_index_if_possible(obj: Any) -> Any:
             if inferred is None:
                 return obj
             idx = pd.DatetimeIndex(idx, freq=inferred)
+        if _keep_datetime_index(idx.freq):
+            if obj.index is idx:
+                return obj
+            converted = obj.copy()
+            converted.index = idx
+            return converted
         converted = obj.copy()
         months = _anchored_months(idx.freq)
         if months is not None:
@@ -218,6 +229,13 @@ def _to_period_index_if_possible(obj: Any) -> Any:
         return converted
     except (ValueError, TypeError):
         return obj
+
+
+def _keep_datetime_index(freq: Any) -> bool:
+    """True for weekly and business-day offsets that should not become periods."""
+    label = str(getattr(freq, "freqstr", "") or "")
+    core = label.split("-")[0].lstrip("0123456789").upper()
+    return core in {"W", "B"}
 
 
 def _anchored_months(freq: Any) -> int | None:
