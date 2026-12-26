@@ -323,7 +323,9 @@ Returns a **new** handle; the input handle is unchanged.
 ### `save_data`
 
 Writes the target `y` and any exogenous `X` behind a handle to one file,
-creating parent directories as needed.
+creating parent directories as needed. A Series used as exogenous data is
+written as one column. A Series without a name is saved as `exog`, or as the
+first free name of `exog_2`, `exog_3` and so on if the target already uses it.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |

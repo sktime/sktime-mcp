@@ -144,7 +144,15 @@ def save_data_tool(
             # Best-effort: wrap in a DataFrame
             df = pd.DataFrame(y, columns=["target"])
 
-        if X is not None and isinstance(X, pd.DataFrame):
+        if isinstance(X, pd.Series):
+            name, n = X.name, 1
+            if name is None:
+                name = "exog"
+                while name in df.columns:
+                    n += 1
+                    name = f"exog_{n}"
+            X = X.to_frame(name=name)
+        if isinstance(X, pd.DataFrame):
             df = pd.concat([df, X], axis=1)
 
         # Ensure target directory exists
