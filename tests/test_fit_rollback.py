@@ -65,6 +65,32 @@ def test_failed_first_fit_leaves_handle_unfitted():
         executor._handle_manager.release_handle(handle)
 
 
+class _UncopyableForecaster(NaiveForecaster):
+    """Fitted state that cannot be snapshotted before a refit."""
+
+    def __deepcopy__(self, memo):
+        raise TypeError("cannot snapshot this fitted model")
+
+
+def test_snapshot_failure_keeps_previous_forecast():
+    executor = get_executor()
+    y = pd.Series([1.0, 2.0, 3.0])
+    handle = executor._handle_manager.create_handle(
+        "_UncopyableForecaster", _UncopyableForecaster(), {}
+    )
+    try:
+        assert executor.fit(handle, y=y)["success"]
+        result = executor.fit(handle, y=pd.Series([4.0, 5.0, 6.0]))
+        assert result["success"] is False
+        assert "snapshot" in result["error"]
+        after = executor.predict(handle, fh=[1])
+        assert after["success"], after
+        assert list(after["predictions"].values()) == [3.0]
+        assert executor._handle_manager.is_fitted(handle)
+    finally:
+        executor._handle_manager.release_handle(handle)
+
+
 def test_successful_refit_still_replaces_the_model():
     executor = get_executor()
     handle = executor._handle_manager.create_handle("NaiveForecaster", NaiveForecaster(), {})
