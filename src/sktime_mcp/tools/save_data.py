@@ -163,7 +163,9 @@ def save_data_tool(
                 # Period/Timestamp values are not JSON serialisable as-is.
                 for col in index_columns:
                     out_df[col] = out_df[col].astype(str)
-                out_df.to_json(str(abs_path), orient="records", indent=2)
+                # pandas keeps 10 decimals by default, which turns small values into 0;
+                # 15 is the most it supports.
+                out_df.to_json(str(abs_path), orient="records", indent=2, double_precision=15)
             else:
                 out_df.to_csv(str(abs_path), index=False)
 

@@ -282,6 +282,17 @@ class TestSaveDataEdges:
         records = json.loads(out.read_text())
         assert set(records[0]) == {"time_index", "time", "value"}
 
+    def test_json_keeps_small_values(self, register_handle, tmp_path):
+        idx = pd.date_range("2024-01-01", periods=3, freq="D", name="date")
+        y = pd.Series([1.5e-12, 0.12345678901234, 1 / 3], index=idx, name="value")
+        dh = register_handle("test_json_precision", y)
+
+        out = tmp_path / "small.json"
+        res = save_data_tool(dh, path=str(out), format="json")
+        assert res["success"], res
+        saved = [r["value"] for r in json.loads(out.read_text())]
+        assert saved == pytest.approx(list(y), rel=1e-12, abs=0)
+
     @pytest.mark.parametrize("fmt", ["csv", "json"])
     def test_named_index_round_trips_with_reported_time_column(
         self, register_handle, tmp_path, fmt
