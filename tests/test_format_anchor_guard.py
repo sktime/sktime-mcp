@@ -10,6 +10,7 @@ otherwise the series is left untouched with a ``frequency_warning``.
 """
 
 import pandas as pd
+import pytest
 
 from sktime_mcp.runtime.executor import get_executor
 from sktime_mcp.tools.inspect_data import inspect_data_tool
@@ -195,6 +196,72 @@ class TestMismatchedAnchorLeavesSeriesUnchanged:
 
 
 class TestChangesMadeCounts:
+    def test_kept_duplicate_timestamps_skip_reindexing(self):
+        ex = get_executor()
+        dates = ["2023-01-01", "2023-01-02", "2023-01-02", "2023-01-03"]
+        src = _register(ex, "fmt_keep_duplicates", dates)
+        original = ex._data_handles[src]["y"]
+        ex._data_handles[src]["X"] = original.to_frame("exog")
+        result = None
+        try:
+            result = ex.format_data_handle(src, remove_duplicates=False)
+            assert result["success"], result
+            output = ex._data_handles[result["data_handle"]]
+            pd.testing.assert_series_equal(output["y"], original)
+            pd.testing.assert_frame_equal(output["X"], original.to_frame("exog"))
+            assert result["changes_made"]["duplicates_removed"] == 0
+            assert not result["changes_made"]["frequency_set"]
+        finally:
+            _pop(ex, src, result.get("data_handle") if result else None)
+
+    @pytest.mark.parametrize("rows, remove, kept", [(2, False, 2), (2, True, 1), (1, True, 1)])
+    def test_too_few_rows_to_infer_a_frequency(self, rows, remove, kept):
+        ex = get_executor()
+        src = _register(ex, "fmt_few_rows", ["2023-01-01"] * rows)
+        result = None
+        try:
+            result = ex.format_data_handle(src, remove_duplicates=remove)
+            assert result["success"], result
+            output = ex._data_handles[result["data_handle"]]
+            assert len(output["y"]) == kept
+            assert output["metadata"]["frequency"] is None
+        finally:
+            _pop(ex, src, result.get("data_handle") if result else None)
+
+    def test_kept_duplicate_timestamps_stay_in_order(self):
+        ex = get_executor()
+        # Long enough that pandas' default sort reorders equal timestamps.
+        dates = list(pd.date_range("2023-01-01", periods=20)[::-1]) * 3
+        src = _register(ex, "fmt_duplicate_order", dates)
+        original = ex._data_handles[src]["y"]
+        ex._data_handles[src]["X"] = original.to_frame("exog")
+        result = ex.format_data_handle(src, remove_duplicates=False)
+        try:
+            assert result["success"], result
+            output = ex._data_handles[result["data_handle"]]
+            for _, rows in output["y"].groupby(level=0):
+                assert rows.is_monotonic_increasing
+            assert output["X"]["exog"].tolist() == output["y"].tolist()
+        finally:
+            _pop(ex, src, result.get("data_handle"))
+
+    @pytest.mark.parametrize("duplicated, remove", [("X", True), ("X", False), ("y", False)])
+    def test_duplicates_on_one_side_are_an_error(self, duplicated, remove):
+        ex = get_executor()
+        unique = ["2023-01-01", "2023-01-02", "2023-01-03"]
+        repeated = ["2023-01-01", "2023-01-02", "2023-01-02", "2023-01-03"]
+        y_dates, x_dates = (unique, repeated) if duplicated == "X" else (repeated, unique)
+        src = _register(ex, "fmt_one_sided_duplicates", y_dates)
+        ex._data_handles[src]["X"] = pd.DataFrame(
+            {"exog": range(len(x_dates))}, index=pd.DatetimeIndex(x_dates)
+        )
+        result = ex.format_data_handle(src, remove_duplicates=remove)
+        try:
+            assert not result["success"]
+            assert "duplicate timestamps" in result["error"]
+        finally:
+            _pop(ex, src, result.get("data_handle"))
+
     def test_counts_are_plain_ints_and_non_negative(self):
         ex = get_executor()
         dates = _dates("2023-01-01", 8, "D", 3) + ["2023-01-02 00:00:00"]

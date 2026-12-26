@@ -453,7 +453,8 @@ def _get_index_frequency_metadata(
         freq = getattr(index, "freq", None)
         if freq is not None:
             return str(freq)
-        inferred = pd.infer_freq(index)
+        # pandas raises for fewer than three timestamps.
+        inferred = pd.infer_freq(index) if len(index) > 2 else None
         if inferred is not None:
             return inferred
 
@@ -2184,9 +2185,19 @@ class Executor:
         # 2. Sort by index (report it, like the other repairs — NB-08)
         if not y.index.is_monotonic_increasing:
             changes_made["sorted"] = True
-        y = y.sort_index()
+        # A stable sort keeps rows that share a timestamp in their original order.
+        y = y.sort_index(kind="stable")
         if X is not None:
-            X = X.sort_index()
+            X = X.sort_index(kind="stable")
+            has_duplicates = not (y.index.is_unique and X.index.is_unique)
+            if has_duplicates and not y.index.equals(X.index):
+                return {
+                    "success": False,
+                    "error": (
+                        "y and X have different duplicate timestamps, "
+                        "so their rows cannot be matched."
+                    ),
+                }
 
         # 3. Infer and set frequency. Only a DatetimeIndex without a freq needs
         # this (a PeriodIndex always carries one). Every candidate frequency is
@@ -2194,12 +2205,17 @@ class Executor:
         # onto a mis-anchored range (monthly data on the 15th -> "MS", weekly
         # Mondays -> "W" = W-SUN) used to replace every value with NaN (#556).
         freq_to_set: Any = None
-        if (
+        should_infer_freq = (
             auto_infer_freq
             and isinstance(y.index, pd.DatetimeIndex)
             and y.index.freq is None
             and len(y) > 1
-        ):
+        )
+        if should_infer_freq and not y.index.is_unique:
+            changes_made["frequency_warning"] = (
+                "Reindexing skipped because duplicate timestamps were kept."
+            )
+        elif should_infer_freq:
             most_common_diff = y.index.to_series().diff().dropna().mode()[0]
             full_range = None
             rejected: Any = None
