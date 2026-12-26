@@ -10,7 +10,12 @@ from typing import Any
 
 import pandas as pd
 
-from ..base import DataSourceAdapter, check_frequency_alignment, coerce_time_index
+from ..base import (
+    DataSourceAdapter,
+    check_frequency_alignment,
+    coerce_time_index,
+    frequency_label,
+)
 
 
 def _safe_infer_freq(index: pd.Index) -> str | None:
@@ -97,7 +102,7 @@ class PandasAdapter(DataSourceAdapter):
 
         # Determine frequency for metadata
         if isinstance(df.index, pd.DatetimeIndex):
-            freq_str = str(df.index.freq) if df.index.freq else _safe_infer_freq(df.index)
+            freq_str = frequency_label(df.index) or _safe_infer_freq(df.index)
         else:
             freq_str = "Integer"
 

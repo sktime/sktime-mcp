@@ -112,9 +112,10 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
         # --- frequency ---
         freq = None
         if hasattr(y, "index"):
-            if hasattr(y.index, "freq") and y.index.freq is not None:
-                freq = str(y.index.freq)
-            elif hasattr(y.index, "inferred_freq"):
+            from sktime_mcp.data.base import frequency_label
+
+            freq = frequency_label(y.index)
+            if freq is None and hasattr(y.index, "inferred_freq"):
                 freq = y.index.inferred_freq
 
         # --- cutoff ---

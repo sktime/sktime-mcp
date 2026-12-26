@@ -450,12 +450,11 @@ def _get_index_frequency_metadata(
 ) -> str | None:
     """Return a stable frequency label for metadata without assuming datetime-only indexes."""
     if isinstance(index, (pd.DatetimeIndex, pd.PeriodIndex)):
-        freq = getattr(index, "freq", None)
-        if freq is not None:
-            return str(freq)
-        inferred = pd.infer_freq(index)
-        if inferred is not None:
-            return inferred
+        from sktime_mcp.data.base import frequency_label
+
+        labelled = frequency_label(index)
+        if labelled is not None:
+            return labelled
 
     return fallback
 
