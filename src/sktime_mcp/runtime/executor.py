@@ -1995,6 +1995,13 @@ class Executor:
                     stored["X"] = _to_period_index_if_possible(stored["X"])
 
             _final_meta = adapter.get_metadata().copy()
+            if stored is not None:
+                # PeriodIndex conversion can change the alias (ME -> M). Report
+                # the stored index so load, inspect, and list_data_handles agree.
+                _final_meta["frequency"] = _get_index_frequency_metadata(
+                    stored["y"].index, fallback=_final_meta.get("frequency")
+                )
+                stored["metadata"]["frequency"] = _final_meta["frequency"]
             _final_meta["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
             return {
                 "success": True,

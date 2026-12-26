@@ -50,7 +50,27 @@ def test_load_and_inspect_report_freq_strings():
             inspected = inspect_data_tool(handle)["freq"]
             assert freq in allowed, (index.freqstr, freq)
             assert inspected in allowed, (index.freqstr, inspected)
+            assert freq == inspected, (index.freqstr, freq, inspected)
             assert not str(freq).startswith("<")
             assert not str(inspected).startswith("<")
         finally:
             executor._data_handles.pop(handle, None)
+
+
+def test_monthly_load_and_inspect_agree_without_auto_format():
+    executor = get_executor()
+    original = executor._auto_format_enabled
+    executor._auto_format_enabled = False
+    index = pd.date_range("2020-01-31", periods=12, freq=pd.offsets.MonthEnd())
+    result = _load(index)
+    handle = result["data_handle"]
+    try:
+        freq = result["metadata"]["frequency"]
+        inspected = inspect_data_tool(handle)["freq"]
+        stored = executor._data_handles[handle]["metadata"]["frequency"]
+        assert freq == inspected == stored
+        assert freq in {"M", "ME"}
+        assert not str(freq).startswith("<")
+    finally:
+        executor._auto_format_enabled = original
+        executor._data_handles.pop(handle, None)
