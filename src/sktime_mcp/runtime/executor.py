@@ -344,16 +344,41 @@ def _index_to_str(index: pd.Index) -> pd.Index:
     ``index.astype(str)`` raises on a MultiIndex (panel/hierarchical
     forecasts, F-11); its levels are joined with "_", like the flattened
     interval/quantile columns.
+
+    Distinct labels such as ``1`` and ``"1"`` stringify to the same key.
+    ``to_dict()`` would then drop a prediction, so colliding keys keep a
+    type suffix.
     """
     if isinstance(index, pd.MultiIndex):
-        return pd.Index(["_".join(map(str, key)) for key in index])
-    return index.astype(str)
+        keys = ["_".join(map(str, key)) for key in index]
+        raw_values = list(index)
+    else:
+        keys = list(index.astype(str))
+        raw_values = list(index)
+    if len(keys) == len(set(keys)):
+        return pd.Index(keys)
+
+    used: set[str] = set()
+    unique: list[str] = []
+    for value, key in zip(raw_values, keys, strict=True):
+        candidate = key
+        if candidate in used:
+            suffix = "tuple" if isinstance(value, tuple) else type(value).__name__
+            candidate = f"{key} ({suffix})"
+            n = 2
+            while candidate in used:
+                candidate = f"{key} ({suffix} {n})"
+                n += 1
+        used.add(candidate)
+        unique.append(candidate)
+    return pd.Index(unique)
 
 
 def _instance_index(X: Any, n_labels: int) -> pd.Index:
     """Return the instance index that *n_labels* classifier/clusterer outputs belong to."""
-    if X is not None and hasattr(X, "index"):
-        index = X.index
+    index = getattr(X, "index", None) if X is not None else None
+    # A df-list panel is a Python list, whose ``.index`` is a method.
+    if isinstance(index, pd.Index):
         # Observation-level panels keep (instance, time) even when each
         # instance has a single row. Prefer the instance identifiers.
         if isinstance(index, pd.MultiIndex):

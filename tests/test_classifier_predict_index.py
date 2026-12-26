@@ -3,7 +3,7 @@
 import pandas as pd
 from sktime.datasets import load_unit_test
 
-from sktime_mcp.runtime.executor import _instance_index, get_executor
+from sktime_mcp.runtime.executor import _index_to_str, _instance_index, get_executor
 from sktime_mcp.tools.fit_predict import fit_tool, predict_tool
 from sktime_mcp.tools.instantiate import instantiate_tool
 
@@ -51,6 +51,63 @@ def test_observation_level_multiindex_uses_instance_ids():
     index = pd.MultiIndex.from_tuples([("A", 0), ("B", 0)])
     X = pd.DataFrame({"v": [1.0, 2.0]}, index=index)
     assert list(_instance_index(X, 2)) == ["A", "B"]
+
+
+def test_df_list_panel_predict_still_returns_labels():
+    panel = [pd.DataFrame({"v": [1.0, 2.0]}), pd.DataFrame({"v": [3.0, 4.0]})]
+    y = pd.Series(["a", "b"])
+    handle = instantiate_tool("DummyClassifier(strategy='most_frequent')")["handle"]
+    executor = get_executor()
+    source = "clf_df_list"
+    executor._data_handles[source] = {
+        "y": y,
+        "X": panel,
+        "metadata": {},
+        "validation": {},
+        "config": {},
+    }
+    res = {}
+    try:
+        fit = fit_tool(handle, y_handle=source)
+        assert fit["success"], fit
+        res = predict_tool(handle, X_handle=source)
+        assert res["success"], res
+        assert list(res["predictions"]) == ["0", "1"]
+    finally:
+        executor._handle_manager.release_handle(handle)
+        executor._data_handles.pop(source, None)
+        if res.get("prediction_handle"):
+            executor._data_handles.pop(res["prediction_handle"], None)
+
+
+def test_stringified_instance_ids_keep_colliding_predictions():
+    X, y = load_unit_test(return_X_y=True)
+    X = X.iloc[:2].copy()
+    y = y[:2]
+    X.index = pd.Index([1, "1"])
+    handle = instantiate_tool("DummyClassifier(strategy='most_frequent')")["handle"]
+    executor = get_executor()
+    source = "clf_collide_ids"
+    executor._data_handles[source] = {
+        "y": pd.Series(y, index=X.index),
+        "X": X,
+        "metadata": {},
+        "validation": {},
+        "config": {},
+    }
+    res = {}
+    try:
+        fit = fit_tool(handle, y_handle=source)
+        assert fit["success"], fit
+        res = predict_tool(handle, X_handle=source)
+        assert res["success"], res
+        assert list(res["predictions"]) == ["1", "1 (str)"]
+        assert len(res["predictions"]) == 2
+    finally:
+        executor._handle_manager.release_handle(handle)
+        executor._data_handles.pop(source, None)
+        if res.get("prediction_handle"):
+            executor._data_handles.pop(res["prediction_handle"], None)
 
 
 def test_short_datetime_instance_index_still_registers_handle():
