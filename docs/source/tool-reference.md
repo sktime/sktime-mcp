@@ -175,6 +175,10 @@ Generate predictions from a fitted estimator.
 | `y_dataset` | string | — | — | Demo dataset name for `y`. |
 | `run_async` | boolean | — | `false` | Run in the background, return a `job_id`. |
 
+Classifier, regressor, and clusterer `predict` results are keyed by the
+instance index of `X`, the same way a forecast is keyed by time. The labelled
+series is also registered as `prediction_handle`.
+
 Interval and quantile forecasts are **modes of this tool**, not separate tools.
 `predict_proba` returns a numeric summary of the forecast distribution rather
 than the distribution object: `{"distribution": "Normal", "mean": {<period>:

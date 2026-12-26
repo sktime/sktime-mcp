@@ -236,4 +236,5 @@ class TestClustererPredict:
         h, panel = fitted
         res = executor.predict(h, X=panel)
         assert res["success"], res
-        assert sorted(set(res["predictions"])) == [0, 1]
+        assert sorted(set(res["predictions"].values())) == [0, 1]
+        assert set(res["predictions"]) == {"0", "1", "2", "3"}

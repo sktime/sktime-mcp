@@ -350,6 +350,40 @@ def _index_to_str(index: pd.Index) -> pd.Index:
     return index.astype(str)
 
 
+def _instance_index(X: Any, n_labels: int) -> pd.Index:
+    """Return the instance index that *n_labels* classifier/clusterer outputs belong to."""
+    if X is not None and hasattr(X, "index"):
+        index = X.index
+        if len(index) == n_labels:
+            return index
+        if isinstance(index, pd.MultiIndex):
+            instances = index.get_level_values(0).unique()
+            if len(instances) == n_labels:
+                return instances
+        if hasattr(X, "__len__") and len(X) == n_labels:
+            return index
+    return pd.RangeIndex(n_labels)
+
+
+def _labels_as_series(predictions: Any, X: Any) -> Any:
+    """Attach the instance index to 1-d classifier/clusterer predictions.
+
+    ``predict`` used to serialise the raw ndarray as a JSON list, which dropped
+    the row or panel-instance identity of each label (#630).
+    """
+    if isinstance(predictions, (pd.Series, pd.DataFrame)):
+        return predictions
+    try:
+        import numpy as np
+
+        values = np.asarray(predictions)
+    except (TypeError, ValueError):
+        return predictions
+    if values.ndim != 1:
+        return predictions
+    return pd.Series(values, index=_instance_index(X, int(values.shape[0])), name="prediction")
+
+
 def _cap_prediction_rows(
     result: dict, prediction_handle: str | None = None
 ) -> tuple[dict, dict | None]:
@@ -1265,7 +1299,7 @@ class Executor:
                 # But instance.predict(X) is the signature.
                 # Since kwargs["X"] has it, we can just pass X positionally
                 if mode == "predict":
-                    predictions = instance.predict(X)
+                    predictions = _labels_as_series(instance.predict(X), X)
                 elif mode == "predict_proba":
                     predictions = instance.predict_proba(X)
                 else:
@@ -1282,7 +1316,7 @@ class Executor:
                                     "to: pass X_handle or X_dataset."
                                 ),
                             }
-                        predictions = instance.predict(X)
+                        predictions = _labels_as_series(instance.predict(X), X)
                     else:
                         # predict for a transformer is transform. The series is y
                         # (as in fit, with X as extra data) or X alone; only the
@@ -1388,8 +1422,8 @@ class Executor:
                 distribution, predictions = _summarize_distribution(predictions)
 
             # Register the forecast as a data handle so it can be plotted,
-            # saved and scored (F-06). Non-frame results (ndarray from a
-            # classifier) are not handles.
+            # saved and scored (F-06). Classifier/clusterer labels are wrapped
+            # as a Series first so they keep the instance index.
             prediction_handle = None
             if isinstance(predictions, (pd.Series, pd.DataFrame)):
                 prediction_handle = self._register_prediction_handle(
