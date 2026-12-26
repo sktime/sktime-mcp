@@ -110,8 +110,8 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
             index_names = ["index"]
 
         # --- frequency ---
-        freq = None
-        if hasattr(y, "index"):
+        freq = (data_info.get("metadata") or {}).get("frequency")
+        if freq is None and hasattr(y, "index"):
             from sktime_mcp.data.base import frequency_label
 
             freq = frequency_label(y.index)

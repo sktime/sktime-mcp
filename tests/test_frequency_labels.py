@@ -7,17 +7,18 @@ from sktime_mcp.runtime.executor import get_executor
 from sktime_mcp.tools.inspect_data import inspect_data_tool
 
 
-def _load(index, values=None):
+def _load(index, values=None, frequency=None):
     values = list(range(len(index))) if values is None else values
     df = pd.DataFrame({"date": index, "value": values})
-    result = get_executor().load_data_source(
-        {
-            "type": "pandas",
-            "data": df.to_dict(orient="list"),
-            "time_column": "date",
-            "target_column": "value",
-        }
-    )
+    config = {
+        "type": "pandas",
+        "data": df.to_dict(orient="list"),
+        "time_column": "date",
+        "target_column": "value",
+    }
+    if frequency is not None:
+        config["frequency"] = frequency
+    result = get_executor().load_data_source(config)
     assert result["success"], result
     return result
 
@@ -57,14 +58,14 @@ def test_load_and_inspect_report_freq_strings():
             executor._data_handles.pop(handle, None)
 
 
-def test_monthly_load_and_inspect_agree_without_auto_format():
+def test_monthly_load_and_inspect_agree_without_auto_format(monkeypatch):
     executor = get_executor()
-    original = executor._auto_format_enabled
-    executor._auto_format_enabled = False
+    monkeypatch.setattr(executor, "_auto_format_enabled", False)
     index = pd.date_range("2020-01-31", periods=12, freq=pd.offsets.MonthEnd())
-    result = _load(index)
-    handle = result["data_handle"]
+    handle = None
     try:
+        result = _load(index)
+        handle = result["data_handle"]
         freq = result["metadata"]["frequency"]
         inspected = inspect_data_tool(handle)["freq"]
         stored = executor._data_handles[handle]["metadata"]["frequency"]
@@ -72,5 +73,28 @@ def test_monthly_load_and_inspect_agree_without_auto_format():
         assert freq in {"M", "ME"}
         assert not str(freq).startswith("<")
     finally:
-        executor._auto_format_enabled = original
-        executor._data_handles.pop(handle, None)
+        if handle is not None:
+            executor._data_handles.pop(handle, None)
+
+
+def test_month_start_frequency_round_trips(monkeypatch):
+    executor = get_executor()
+    index = pd.date_range("2020-01-01", periods=12, freq="MS")
+    for auto_format in (True, False):
+        monkeypatch.setattr(executor, "_auto_format_enabled", auto_format)
+        handle = None
+        reload_handle = None
+        try:
+            result = _load(index)
+            handle = result["data_handle"]
+            freq = result["metadata"]["frequency"]
+            inspected = inspect_data_tool(handle)["freq"]
+            assert freq == inspected == "MS"
+            reloaded = _load(index, frequency=freq)
+            reload_handle = reloaded["data_handle"]
+            assert reloaded["metadata"]["frequency"] == "MS"
+        finally:
+            if handle is not None:
+                executor._data_handles.pop(handle, None)
+            if reload_handle is not None:
+                executor._data_handles.pop(reload_handle, None)
