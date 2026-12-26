@@ -813,7 +813,9 @@ class Executor:
     def _terminal_step_object_types(cls, instance: Any) -> list[str]:
         """``object_type`` of a compositor's last step, if it has one."""
         steps = getattr(instance, "steps", None)
-        if not steps:
+        # Some estimators use ``steps`` as a scalar hyperparameter
+        # (ImpulseResponseFunction defaults to ``steps=1``).
+        if not isinstance(steps, (list, tuple)) or not steps:
             return []
         last = steps[-1]
         if isinstance(last, dict):

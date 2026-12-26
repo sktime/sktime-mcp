@@ -16,6 +16,7 @@ from sktime.detection.bs import BinarySegmentation
 from sktime.forecasting.compose import YfromX
 from sktime.forecasting.naive import NaiveForecaster
 from sktime.param_est.compose import FunctionParamFitter
+from sktime.param_est.impulse import ImpulseResponseFunction
 from sktime.pipeline.pipeline import Pipeline
 from sktime.transformations.hierarchical.reconcile import BottomUpReconciler
 from sktime.transformations.series.boxcox import BoxCoxTransformer
@@ -199,6 +200,27 @@ def test_param_fitter_x_data_handle_uses_series_even_when_exog_present(executor)
         executor._data_handles.pop("cm_pf", None)
         with contextlib.suppress(KeyError):
             executor._handle_manager.release_handle(handle)
+
+
+def test_impulse_response_steps_integer_still_routes_series(executor):
+    """ImpulseResponseFunction.steps is an int, not a pipeline sequence."""
+    y = pd.Series(np.arange(12.0), index=pd.RangeIndex(12), name="y")
+    executor._data_handles["cm_irf"] = {
+        "y": y,
+        "X": pd.DataFrame({"exog": np.arange(12.0)}, index=y.index),
+        "metadata": {},
+        "validation": {},
+        "config": {},
+    }
+    fitter = ImpulseResponseFunction()
+    assert fitter.steps == 1
+    try:
+        assert "param_est" in executor._object_types(fitter)
+        resolved = executor._resolve_call_method_data_handle(fitter, "cm_irf", "X")
+        assert resolved["success"], resolved
+        pd.testing.assert_series_equal(resolved["data"], y)
+    finally:
+        executor._data_handles.pop("cm_irf", None)
 
 
 def test_pipeline_instance_object_type_routes_forecaster_x(executor):
