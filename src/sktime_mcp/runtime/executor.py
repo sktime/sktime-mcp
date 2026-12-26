@@ -354,12 +354,14 @@ def _instance_index(X: Any, n_labels: int) -> pd.Index:
     """Return the instance index that *n_labels* classifier/clusterer outputs belong to."""
     if X is not None and hasattr(X, "index"):
         index = X.index
-        if len(index) == n_labels:
-            return index
+        # Observation-level panels keep (instance, time) even when each
+        # instance has a single row. Prefer the instance identifiers.
         if isinstance(index, pd.MultiIndex):
             instances = index.get_level_values(0).unique()
             if len(instances) == n_labels:
                 return instances
+        if len(index) == n_labels:
+            return index
         if hasattr(X, "__len__") and len(X) == n_labels:
             return index
     return pd.RangeIndex(n_labels)
@@ -487,6 +489,9 @@ def _get_index_frequency_metadata(
         freq = getattr(index, "freq", None)
         if freq is not None:
             return str(freq)
+        # pandas raises "Need at least 3 dates to infer frequency" on short indexes.
+        if len(index) < 3:
+            return fallback
         inferred = pd.infer_freq(index)
         if inferred is not None:
             return inferred
@@ -744,6 +749,12 @@ class Executor:
             error = f"Data handle '{handle_id}' not found"
         return {"error": error, **self.summarize_available_handles()}
 
+    def _touch_data_handle(self, handle_id: str) -> None:
+        """Move a handle to the end of insertion order so active sources stay."""
+        data = self._data_handles.pop(handle_id, None)
+        if data is not None:
+            self._data_handles[handle_id] = data
+
     def _register_data_handle(self, handle_id: str, data: dict[str, Any]) -> None:
         if len(self._data_handles) >= self._max_data_handles:
             self._cleanup_oldest_data(count=max(1, self._max_data_handles // 5))
@@ -851,6 +862,7 @@ class Executor:
         the target on itself).
         """
         if source in self._data_handles:
+            self._touch_data_handle(source)
             if prefer == "X":
                 X = self._data_handles[source].get("X")
                 if X is None:
@@ -909,6 +921,7 @@ class Executor:
         if X_handle:
             if X_handle not in self._data_handles:
                 return {"success": False, **self.data_handle_missing(X_handle)}
+            self._touch_data_handle(X_handle)
             x_res = self._resolve_source(X_handle, prefer="X")
             if not x_res["success"]:
                 return x_res
@@ -918,6 +931,7 @@ class Executor:
         if y_handle:
             if y_handle not in self._data_handles:
                 return {"success": False, **self.data_handle_missing(y_handle)}
+            self._touch_data_handle(y_handle)
             y = self._data_handles[y_handle]["y"]
 
         if X_dataset and X_dataset == y_dataset:
