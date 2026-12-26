@@ -358,17 +358,21 @@ def _index_to_str(index: pd.Index) -> pd.Index:
     if len(keys) == len(set(keys)):
         return pd.Index(keys)
 
+    reserved = set(keys)
     used: set[str] = set()
+    next_n: dict[str, int] = {}
     unique: list[str] = []
     for value, key in zip(raw_values, keys, strict=True):
         candidate = key
         if candidate in used:
             suffix = "tuple" if isinstance(value, tuple) else type(value).__name__
-            candidate = f"{key} ({suffix})"
-            n = 2
-            while candidate in used:
+            base = f"{key} ({suffix})"
+            candidate = base
+            n = next_n.get(base, 2)
+            while candidate in used or candidate in reserved:
                 candidate = f"{key} ({suffix} {n})"
                 n += 1
+            next_n[base] = n
         used.add(candidate)
         unique.append(candidate)
     return pd.Index(unique)

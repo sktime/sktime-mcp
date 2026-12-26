@@ -80,6 +80,11 @@ def test_df_list_panel_predict_still_returns_labels():
             executor._data_handles.pop(res["prediction_handle"], None)
 
 
+def test_collision_suffixes_do_not_steal_original_keys():
+    index = pd.Index([1, "1", "1 (str)"])
+    assert list(_index_to_str(index)) == ["1", "1 (str 2)", "1 (str)"]
+
+
 def test_stringified_instance_ids_keep_colliding_predictions():
     X, y = load_unit_test(return_X_y=True)
     X = X.iloc[:2].copy()
