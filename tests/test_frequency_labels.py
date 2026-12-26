@@ -23,7 +23,7 @@ def _load(index, values=None):
 
 
 def test_frequency_label_uses_freqstr_not_offset_repr():
-    monthly = pd.date_range("2020-01-31", periods=6, freq="ME")
+    monthly = pd.date_range("2020-01-31", periods=6, freq=pd.offsets.MonthEnd())
     daily = pd.date_range("2020-01-01", periods=6, freq="D")
     weekly = pd.date_range("2024-01-01", periods=6, freq="W-MON")
 
@@ -36,10 +36,10 @@ def test_frequency_label_uses_freqstr_not_offset_repr():
 
 def test_load_and_inspect_report_freq_strings():
     cases = [
-        (pd.date_range("2020-01-31", periods=12, freq="ME"), {"M", "ME"}),
+        (pd.date_range("2020-01-31", periods=12, freq=pd.offsets.MonthEnd()), {"M", "ME"}),
         (pd.date_range("2020-01-01", periods=12, freq="D"), {"D"}),
         (pd.date_range("2024-01-01", periods=12, freq="W-MON"), {"W-MON"}),
-        (pd.date_range("2020-01-01", periods=12, freq="h"), {"h", "H"}),
+        (pd.date_range("2020-01-01", periods=12, freq=pd.offsets.Hour()), {"h", "H"}),
     ]
     executor = get_executor()
     for index, allowed in cases:
