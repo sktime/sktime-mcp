@@ -1995,7 +1995,9 @@ class Executor:
                 # ``M`` is not a reusable load frequency: pandas 2.1 treats it as
                 # month-end, and pandas 2.2+ rejects it as an offset.
                 if isinstance(stored["y"].index, pd.DatetimeIndex):
-                    reuse_frequency = _get_index_frequency_metadata(stored["y"].index)
+                    labelled = _get_index_frequency_metadata(stored["y"].index)
+                    if labelled is not None and not str(labelled).startswith("<"):
+                        reuse_frequency = labelled
                 stored["y"] = _to_period_index_if_possible(stored["y"])
                 if stored.get("X") is not None:
                     stored["X"] = _to_period_index_if_possible(stored["X"])
@@ -2282,10 +2284,12 @@ class Executor:
         # the reported frequency can be passed back to load_data_source.
         reuse_frequency = None
         if isinstance(y.index, pd.DatetimeIndex):
-            reuse_frequency = _get_index_frequency_metadata(
+            labelled = _get_index_frequency_metadata(
                 y.index,
                 fallback=changes_made.get("frequency") or original_frequency,
             )
+            if labelled is not None and not str(labelled).startswith("<"):
+                reuse_frequency = labelled
 
         # 6. Normalise a regular DatetimeIndex to PeriodIndex so seasonal
         # forecasters can predict on handle-loaded data (#531).

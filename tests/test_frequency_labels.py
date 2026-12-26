@@ -27,10 +27,12 @@ def test_frequency_label_uses_freqstr_not_offset_repr():
     monthly = pd.date_range("2020-01-31", periods=6, freq=pd.offsets.MonthEnd())
     daily = pd.date_range("2020-01-01", periods=6, freq="D")
     weekly = pd.date_range("2024-01-01", periods=6, freq="W-MON")
+    mid_month = pd.date_range("2020-01-15", periods=6, freq=pd.DateOffset(months=1))
 
     assert frequency_label(monthly) == monthly.freqstr
     assert frequency_label(daily) == "D"
     assert frequency_label(weekly) == "W-MON"
+    assert frequency_label(mid_month) is None
     assert "<" not in frequency_label(monthly)
     assert "<" not in frequency_label(daily)
 
@@ -98,3 +100,43 @@ def test_month_start_frequency_round_trips(monkeypatch):
                 executor._data_handles.pop(handle, None)
             if reload_handle is not None:
                 executor._data_handles.pop(reload_handle, None)
+
+
+def test_mid_month_load_does_not_report_offset_repr():
+    executor = get_executor()
+    index = pd.date_range("2020-01-15", periods=12, freq=pd.DateOffset(months=1))
+    handle = None
+    try:
+        result = _load(index)
+        handle = result["data_handle"]
+        freq = result["metadata"]["frequency"]
+        inspected = inspect_data_tool(handle)["freq"]
+        assert freq == inspected
+        assert freq in {"M", "ME"}
+        assert not str(freq).startswith("<")
+    finally:
+        if handle is not None:
+            executor._data_handles.pop(handle, None)
+
+
+def test_async_period_index_load_keeps_period_frequency(monkeypatch):
+    import asyncio
+
+    executor = get_executor()
+    monkeypatch.setattr(executor, "_auto_format_enabled", False)
+    index = pd.period_range("2020-01-01", periods=12, freq="D")
+    frame = pd.DataFrame({"value": range(len(index))}, index=index)
+    handle = None
+    try:
+        result = asyncio.run(
+            executor.load_data_source_async(
+                {"type": "pandas", "data": frame, "target_column": "value"}
+            )
+        )
+        assert result["success"], result
+        handle = result["data_handle"]
+        assert result["metadata"]["frequency"] == "D"
+        assert inspect_data_tool(handle)["freq"] == "D"
+    finally:
+        if handle is not None:
+            executor._data_handles.pop(handle, None)

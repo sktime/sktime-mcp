@@ -107,7 +107,7 @@ class SQLAdapter(DataSourceAdapter):
         self._data = df
 
         # Determine frequency for metadata (infer_freq needs >= 3 points)
-        if isinstance(df.index, pd.DatetimeIndex):
+        if isinstance(df.index, (pd.DatetimeIndex, pd.PeriodIndex)):
             from .pandas_adapter import _safe_infer_freq
 
             freq_str = frequency_label(df.index) or _safe_infer_freq(df.index)

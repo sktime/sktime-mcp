@@ -121,7 +121,9 @@ def frequency_label(index: pd.Index) -> str | None:
     if not isinstance(index, (pd.DatetimeIndex, pd.PeriodIndex)):
         return None
     freqstr = getattr(index, "freqstr", None)
-    if freqstr:
+    # DateOffset frequencies stringify as "<DateOffset: months=1>", which is
+    # not a reusable pandas alias.
+    if freqstr and not str(freqstr).startswith("<"):
         return str(freqstr)
     if len(index) < 3:
         return None

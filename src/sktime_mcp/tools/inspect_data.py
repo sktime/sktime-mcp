@@ -111,7 +111,13 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
 
         # --- frequency ---
         freq = (data_info.get("metadata") or {}).get("frequency")
-        if freq is None and hasattr(y, "index"):
+        index_is_temporal = hasattr(y, "index") and isinstance(
+            y.index, (pd.DatetimeIndex, pd.PeriodIndex)
+        )
+        metadata_unusable = freq is None or (
+            index_is_temporal and (freq == "Integer" or str(freq).startswith("<"))
+        )
+        if metadata_unusable and hasattr(y, "index"):
             from sktime_mcp.data.base import frequency_label
 
             freq = frequency_label(y.index)

@@ -101,7 +101,7 @@ class PandasAdapter(DataSourceAdapter):
         self._data = df
 
         # Determine frequency for metadata
-        if isinstance(df.index, pd.DatetimeIndex):
+        if isinstance(df.index, (pd.DatetimeIndex, pd.PeriodIndex)):
             freq_str = frequency_label(df.index) or _safe_infer_freq(df.index)
         else:
             freq_str = "Integer"
