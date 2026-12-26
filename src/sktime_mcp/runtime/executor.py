@@ -1127,6 +1127,23 @@ class Executor:
                 is_transformer = True
 
         warnings_out = []
+        # fit mutates the live instance in place; snapshot a previously fitted
+        # model so a rejected refit does not leave the handle unusable.
+        import copy
+
+        snapshot = None
+        if self._handle_manager.is_fitted(handle_id):
+            try:
+                snapshot = copy.deepcopy(instance)
+            except Exception as e:
+                logger.error("Failed to snapshot fitted model before refit: %s", e, exc_info=True)
+                return {
+                    "success": False,
+                    "error": (
+                        "Could not snapshot the currently fitted model before refitting; "
+                        f"the existing model was left unchanged. {e}"
+                    ),
+                }
         try:
             if is_classifier_or_regressor:
                 # With decoupled X and y handles, X is features and y is labels
@@ -1178,6 +1195,8 @@ class Executor:
                 out["warnings"] = warnings_out
             return out
         except Exception as e:
+            if snapshot is not None:
+                self._handle_manager.replace_instance(handle_id, snapshot)
             logger.error("%s failed: %s", type(e).__name__, e, exc_info=True)
             return {"success": False, "error": str(e)}
 

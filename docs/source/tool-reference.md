@@ -146,7 +146,8 @@ Lists all active estimator handles. Takes no arguments.
 ### `fit`
 
 Fit an estimator. Supply `X`/`y` as either live handles or demo dataset names,
-depending on the estimator's scitype.
+depending on the estimator's scitype. If a refit fails, the previous fitted
+model remains available.
 
 | Argument | Type | Required | Default | Description |
 | :--- | :--- | :---: | :--- | :--- |
