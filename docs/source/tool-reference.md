@@ -224,7 +224,7 @@ before retrying the training call.
 | :--- | :--- | :---: | :--- |
 | `handle_id` | string | ✅ | Handle of the instantiated component. |
 | `method_name` | string | ✅ | Method to call, e.g. `split`, `get_alignment`, `__call__`. |
-| `kwargs` | object | — | Keyword arguments. Keys suffixed `_dataset` or `_data_handle` inject server-side data, e.g. `{"y_dataset": "airline"}`. |
+| `kwargs` | object | — | Keyword arguments. Keys suffixed `_dataset` or `_data_handle` inject server-side data, e.g. `{"y_dataset": "airline"}`. For a forecaster, `X_data_handle` and `X_pred_data_handle` inject that handle's exogenous columns; a handle with no exogenous columns is rejected. |
 
 ### `evaluate`
 

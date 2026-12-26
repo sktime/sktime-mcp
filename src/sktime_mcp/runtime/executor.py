@@ -785,6 +785,113 @@ class Executor:
             ),
         }
 
+    @staticmethod
+    def _tags_as_list(obj_type: Any) -> list[str]:
+        if isinstance(obj_type, (list, tuple)):
+            return [str(tag) for tag in obj_type if tag]
+        if obj_type:
+            return [str(obj_type)]
+        return []
+
+    @classmethod
+    def _class_object_types(cls, instance: Any) -> list[str]:
+        get_class_tag = getattr(instance, "get_class_tag", None)
+        if not callable(get_class_tag):
+            return []
+        return cls._tags_as_list(get_class_tag("object_type", ""))
+
+    @classmethod
+    def _instance_object_types(cls, instance: Any) -> list[str]:
+        get_tag = getattr(instance, "get_tag", None)
+        if callable(get_tag):
+            tags = cls._tags_as_list(get_tag("object_type", "", raise_error=False))
+            if tags:
+                return tags
+        return cls._class_object_types(instance)
+
+    @classmethod
+    def _terminal_step_object_types(cls, instance: Any) -> list[str]:
+        """``object_type`` of a compositor's last step, if it has one."""
+        steps = getattr(instance, "steps", None)
+        # Some estimators use ``steps`` as a scalar hyperparameter
+        # (ImpulseResponseFunction defaults to ``steps=1``).
+        if not isinstance(steps, (list, tuple)) or not steps:
+            return []
+        last = steps[-1]
+        if isinstance(last, dict):
+            step = last.get("skobject")
+        elif isinstance(last, (list, tuple)) and len(last) >= 2:
+            step = last[1]
+        else:
+            return []
+        if step is None or step is instance:
+            return []
+        return cls._object_types(step)
+
+    @classmethod
+    def _object_types(cls, instance: Any) -> list[str]:
+        """Return ``object_type`` values used for ``call_method`` X routing.
+
+        ``Pipeline`` sets ``object_type`` on the instance, not the class.
+        ``get_class_tag`` misses that override, so routing would treat a
+        forecaster pipeline as untyped and pass the target as ``X``.
+
+        ``call_method`` can also invoke ``set_tags``, which rewrites the live
+        instance tag. Class tags and a compositor's last step stay put, so a
+        forecaster cannot be retagged into receiving the target as ``X``.
+        """
+        tags: list[str] = []
+        for source in (
+            cls._instance_object_types(instance),
+            cls._class_object_types(instance),
+            cls._terminal_step_object_types(instance),
+        ):
+            for tag in source:
+                if tag not in tags:
+                    tags.append(tag)
+        return tags
+
+    def _resolve_call_method_data_handle(
+        self, instance: Any, handle_id: str, actual_key: str
+    ) -> dict[str, Any]:
+        """Resolve a ``*_data_handle`` kwarg to the series ``call_method`` should inject.
+
+        ``y_data_handle`` (and metric keys such as ``y_true_data_handle``) always
+        inject the handle's target. ``X_data_handle`` and ``X_pred_data_handle``
+        follow the estimator's native ``X``:
+
+        - forecasters take exogenous columns, never the target (the same F-05
+          contract as ``fit`` / ``predict``);
+        - transformers, detectors, reconcilers and parameter fitters operate on
+          the series MCP stores as ``y``;
+        - classifiers, regressors and clusterers take stored features when the
+          handle has them, otherwise the series stored as ``y``.
+        """
+        info = self._data_handles[handle_id]
+        if actual_key not in ("X", "X_pred"):
+            return {"success": True, "data": info["y"]}
+
+        obj_types = self._object_types(instance)
+        stored_x = info.get("X")
+
+        # Forecaster routing wins over a rewritten instance tag: X is exogenous.
+        if "forecaster" in obj_types:
+            if stored_x is None:
+                return self._no_exog_error(handle_id)
+            return {"success": True, "data": stored_x}
+
+        if any(tag in obj_types for tag in ("transformer", "detector", "param_est", "reconciler")):
+            return {"success": True, "data": info["y"]}
+
+        if any(
+            tag in obj_types for tag in ("classifier", "regressor", "clusterer", "early_classifier")
+        ):
+            if stored_x is not None:
+                return {"success": True, "data": stored_x}
+            return {"success": True, "data": info["y"]}
+
+        return {"success": True, "data": info["y"]}
+
     def _no_dataset_exog_error(self, name: str) -> dict[str, Any]:
         """Error body for a demo dataset used as X that carries no exogenous data."""
         return {
@@ -1591,7 +1698,7 @@ class Executor:
                     # Replace the kwarg with the actual data (e.g. y_dataset -> y);
                     # the prefix selects the dataset component
                     actual_key = k.replace("_dataset", "")
-                    if actual_key == "X":
+                    if actual_key in ("X", "X_pred"):
                         if data_res["X"] is None:
                             return self._no_dataset_exog_error(v)
                         value = data_res["X"]
@@ -1600,12 +1707,14 @@ class Executor:
                     kwargs[actual_key] = value
                     del kwargs[k]
                 elif k.endswith("_data_handle") and isinstance(v, str):
-                    if v in self._data_handles:
-                        actual_key = k.replace("_data_handle", "")
-                        kwargs[actual_key] = self._data_handles[v]["y"]
-                        del kwargs[k]
-                    else:
+                    if v not in self._data_handles:
                         return {"success": False, "error": f"Unknown data handle: {v}"}
+                    actual_key = k.replace("_data_handle", "")
+                    resolved = self._resolve_call_method_data_handle(instance, v, actual_key)
+                    if not resolved.get("success"):
+                        return resolved
+                    kwargs[actual_key] = resolved["data"]
+                    del kwargs[k]
 
             if method_name in ("fit", "update"):
                 # Native training mutates the estimator just like the fit and update tools.
