@@ -453,7 +453,8 @@ def _get_index_frequency_metadata(
         freq = getattr(index, "freq", None)
         if freq is not None:
             return str(freq)
-        inferred = pd.infer_freq(index)
+        # pandas raises for fewer than three timestamps.
+        inferred = pd.infer_freq(index) if len(index) > 2 else None
         if inferred is not None:
             return inferred
 

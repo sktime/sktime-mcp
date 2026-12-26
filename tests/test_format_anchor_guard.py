@@ -214,6 +214,20 @@ class TestChangesMadeCounts:
         finally:
             _pop(ex, src, result.get("data_handle") if result else None)
 
+    @pytest.mark.parametrize("rows, remove, kept", [(2, False, 2), (2, True, 1), (1, True, 1)])
+    def test_too_few_rows_to_infer_a_frequency(self, rows, remove, kept):
+        ex = get_executor()
+        src = _register(ex, "fmt_few_rows", ["2023-01-01"] * rows)
+        result = None
+        try:
+            result = ex.format_data_handle(src, remove_duplicates=remove)
+            assert result["success"], result
+            output = ex._data_handles[result["data_handle"]]
+            assert len(output["y"]) == kept
+            assert output["metadata"]["frequency"] is None
+        finally:
+            _pop(ex, src, result.get("data_handle") if result else None)
+
     def test_kept_duplicate_timestamps_stay_in_order(self):
         ex = get_executor()
         # Long enough that pandas' default sort reorders equal timestamps.
