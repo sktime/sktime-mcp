@@ -450,12 +450,11 @@ def _get_index_frequency_metadata(
 ) -> str | None:
     """Return a stable frequency label for metadata without assuming datetime-only indexes."""
     if isinstance(index, (pd.DatetimeIndex, pd.PeriodIndex)):
-        freq = getattr(index, "freq", None)
-        if freq is not None:
-            return str(freq)
-        inferred = pd.infer_freq(index)
-        if inferred is not None:
-            return inferred
+        from sktime_mcp.data.base import frequency_label
+
+        labelled = frequency_label(index)
+        if labelled is not None:
+            return labelled
 
     return fallback
 
@@ -1990,12 +1989,28 @@ class Executor:
             # Auto-format disabled or failed: still normalise the stored handle to
             # a PeriodIndex where possible so seasonal forecasters work (#531).
             stored = self._data_handles.get(data_handle)
-            if stored is not None:
+            reuse_frequency = None
+            if stored is not None and hasattr(stored["y"], "index"):
+                # Capture the datetime offset alias before PeriodIndex conversion.
+                # ``M`` is not a reusable load frequency: pandas 2.1 treats it as
+                # month-end, and pandas 2.2+ rejects it as an offset.
+                if isinstance(stored["y"].index, pd.DatetimeIndex):
+                    labelled = _get_index_frequency_metadata(stored["y"].index)
+                    if labelled is not None and not str(labelled).startswith("<"):
+                        reuse_frequency = labelled
                 stored["y"] = _to_period_index_if_possible(stored["y"])
                 if stored.get("X") is not None:
                     stored["X"] = _to_period_index_if_possible(stored["X"])
 
             _final_meta = adapter.get_metadata().copy()
+            if reuse_frequency is not None:
+                _final_meta["frequency"] = reuse_frequency
+            elif stored is not None:
+                _final_meta["frequency"] = _get_index_frequency_metadata(
+                    stored["y"].index, fallback=_final_meta.get("frequency")
+                )
+            if stored is not None:
+                stored["metadata"]["frequency"] = _final_meta.get("frequency")
             _final_meta["dtypes"] = {col: str(dtype) for col, dtype in data.dtypes.items()}
             return {
                 "success": True,
@@ -2265,6 +2280,17 @@ class Executor:
             if X is not None:
                 X.index.freq = freq_to_set
 
+        # Capture the datetime offset alias before PeriodIndex conversion so
+        # the reported frequency can be passed back to load_data_source.
+        reuse_frequency = None
+        if isinstance(y.index, pd.DatetimeIndex):
+            labelled = _get_index_frequency_metadata(
+                y.index,
+                fallback=changes_made.get("frequency") or original_frequency,
+            )
+            if labelled is not None and not str(labelled).startswith("<"):
+                reuse_frequency = labelled
+
         # 6. Normalise a regular DatetimeIndex to PeriodIndex so seasonal
         # forecasters can predict on handle-loaded data (#531).
         y = _to_period_index_if_possible(y)
@@ -2280,7 +2306,8 @@ class Executor:
             "metadata": {
                 **data_info["metadata"],
                 "formatted": True,
-                "frequency": _get_index_frequency_metadata(
+                "frequency": reuse_frequency
+                or _get_index_frequency_metadata(
                     y.index,
                     fallback=changes_made.get("frequency") or original_frequency,
                 ),

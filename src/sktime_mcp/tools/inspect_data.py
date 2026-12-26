@@ -110,11 +110,18 @@ def inspect_data_tool(data_handle: str) -> dict[str, Any]:
             index_names = ["index"]
 
         # --- frequency ---
-        freq = None
-        if hasattr(y, "index"):
-            if hasattr(y.index, "freq") and y.index.freq is not None:
-                freq = str(y.index.freq)
-            elif hasattr(y.index, "inferred_freq"):
+        freq = (data_info.get("metadata") or {}).get("frequency")
+        index_is_temporal = hasattr(y, "index") and isinstance(
+            y.index, (pd.DatetimeIndex, pd.PeriodIndex)
+        )
+        metadata_unusable = freq is None or (
+            index_is_temporal and (freq == "Integer" or str(freq).startswith("<"))
+        )
+        if metadata_unusable and hasattr(y, "index"):
+            from sktime_mcp.data.base import frequency_label
+
+            freq = frequency_label(y.index)
+            if freq is None and hasattr(y.index, "inferred_freq"):
                 freq = y.index.inferred_freq
 
         # --- cutoff ---

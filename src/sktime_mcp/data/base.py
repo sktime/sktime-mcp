@@ -111,6 +111,31 @@ def coerce_time_index(
     return df, notes
 
 
+def frequency_label(index: pd.Index) -> str | None:
+    """Return a pandas freq string for *index*, or None when none is known.
+
+    ``str(index.freq)`` is the offset repr (``"<MonthEnd>"``, ``"<Day>"``),
+    which cannot be passed back as a ``frequency`` argument. ``freqstr`` is
+    the alias pandas itself accepts (``"ME"``, ``"D"``, ``"W-MON"``).
+    """
+    if not isinstance(index, (pd.DatetimeIndex, pd.PeriodIndex)):
+        return None
+    freqstr = getattr(index, "freqstr", None)
+    # DateOffset frequencies stringify as "<DateOffset: months=1>", which is
+    # not a reusable pandas alias.
+    if freqstr and not str(freqstr).startswith("<"):
+        return str(freqstr)
+    if len(index) < 3:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        try:
+            inferred = pd.infer_freq(index)
+        except (ValueError, TypeError):
+            return None
+    return inferred
+
+
 def check_frequency_alignment(index: pd.Index, freq: str) -> None:
     """Raise ``ValueError`` when an explicit ``frequency`` does not fit the timestamps.
 
