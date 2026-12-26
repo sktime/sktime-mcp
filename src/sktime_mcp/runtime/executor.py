@@ -787,8 +787,18 @@ class Executor:
 
     @staticmethod
     def _object_types(instance: Any) -> list[str]:
-        """Return ``object_type`` as a list, including list-valued tags."""
-        obj_type = getattr(instance, "get_class_tag", lambda *_: "")("object_type", "")
+        """Return ``object_type`` as a list, including list-valued tags.
+
+        ``Pipeline`` sets ``object_type`` on the instance, not the class.
+        ``get_class_tag`` misses that override, so routing would treat a
+        forecaster pipeline as untyped and pass the target as ``X``.
+        """
+        obj_type: Any = ""
+        get_tag = getattr(instance, "get_tag", None)
+        if callable(get_tag):
+            obj_type = get_tag("object_type", "", raise_error=False)
+        if not obj_type:
+            obj_type = getattr(instance, "get_class_tag", lambda *_: "")("object_type", "")
         if isinstance(obj_type, (list, tuple)):
             return [str(tag) for tag in obj_type if tag]
         if obj_type:

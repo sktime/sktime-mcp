@@ -16,6 +16,7 @@ from sktime.detection.bs import BinarySegmentation
 from sktime.forecasting.compose import YfromX
 from sktime.forecasting.naive import NaiveForecaster
 from sktime.param_est.compose import FunctionParamFitter
+from sktime.pipeline.pipeline import Pipeline
 from sktime.transformations.hierarchical.reconcile import BottomUpReconciler
 from sktime.transformations.series.boxcox import BoxCoxTransformer
 
@@ -198,6 +199,27 @@ def test_param_fitter_x_data_handle_uses_series_even_when_exog_present(executor)
         executor._data_handles.pop("cm_pf", None)
         with contextlib.suppress(KeyError):
             executor._handle_manager.release_handle(handle)
+
+
+def test_pipeline_instance_object_type_routes_forecaster_x(executor):
+    """Pipeline stores object_type on the instance, not the class."""
+    with pytest.warns(UserWarning, match="generalised graphical pipeline"):
+        pipe = Pipeline(steps=[{"skobject": YfromX(LinearRegression()), "name": "forecaster"}])
+    assert pipe.get_class_tag("object_type", "") == ""
+    assert pipe.get_tag("object_type", "", raise_error=False) == "forecaster"
+    assert executor._object_types(pipe) == ["forecaster"]
+
+    resolved = executor._resolve_call_method_data_handle(pipe, TRAIN, "X")
+    assert resolved["success"], resolved
+    pd.testing.assert_frame_equal(resolved["data"], executor._data_handles[TRAIN]["X"])
+
+    pred = executor._resolve_call_method_data_handle(pipe, TEST, "X_pred")
+    assert pred["success"], pred
+    pd.testing.assert_frame_equal(pred["data"], executor._data_handles[TEST]["X"])
+
+    missing = executor._resolve_call_method_data_handle(pipe, NO_X, "X")
+    assert missing["success"] is False
+    assert "no exogenous" in missing["error"]
 
 
 def test_reconciler_list_object_type_uses_series_even_when_exog_present(executor):
