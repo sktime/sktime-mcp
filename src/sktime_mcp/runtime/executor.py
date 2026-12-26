@@ -786,24 +786,68 @@ class Executor:
         }
 
     @staticmethod
-    def _object_types(instance: Any) -> list[str]:
-        """Return ``object_type`` as a list, including list-valued tags.
-
-        ``Pipeline`` sets ``object_type`` on the instance, not the class.
-        ``get_class_tag`` misses that override, so routing would treat a
-        forecaster pipeline as untyped and pass the target as ``X``.
-        """
-        obj_type: Any = ""
-        get_tag = getattr(instance, "get_tag", None)
-        if callable(get_tag):
-            obj_type = get_tag("object_type", "", raise_error=False)
-        if not obj_type:
-            obj_type = getattr(instance, "get_class_tag", lambda *_: "")("object_type", "")
+    def _tags_as_list(obj_type: Any) -> list[str]:
         if isinstance(obj_type, (list, tuple)):
             return [str(tag) for tag in obj_type if tag]
         if obj_type:
             return [str(obj_type)]
         return []
+
+    @classmethod
+    def _class_object_types(cls, instance: Any) -> list[str]:
+        get_class_tag = getattr(instance, "get_class_tag", None)
+        if not callable(get_class_tag):
+            return []
+        return cls._tags_as_list(get_class_tag("object_type", ""))
+
+    @classmethod
+    def _instance_object_types(cls, instance: Any) -> list[str]:
+        get_tag = getattr(instance, "get_tag", None)
+        if callable(get_tag):
+            tags = cls._tags_as_list(get_tag("object_type", "", raise_error=False))
+            if tags:
+                return tags
+        return cls._class_object_types(instance)
+
+    @classmethod
+    def _terminal_step_object_types(cls, instance: Any) -> list[str]:
+        """``object_type`` of a compositor's last step, if it has one."""
+        steps = getattr(instance, "steps", None)
+        if not steps:
+            return []
+        last = steps[-1]
+        if isinstance(last, dict):
+            step = last.get("skobject")
+        elif isinstance(last, (list, tuple)) and len(last) >= 2:
+            step = last[1]
+        else:
+            return []
+        if step is None or step is instance:
+            return []
+        return cls._object_types(step)
+
+    @classmethod
+    def _object_types(cls, instance: Any) -> list[str]:
+        """Return ``object_type`` values used for ``call_method`` X routing.
+
+        ``Pipeline`` sets ``object_type`` on the instance, not the class.
+        ``get_class_tag`` misses that override, so routing would treat a
+        forecaster pipeline as untyped and pass the target as ``X``.
+
+        ``call_method`` can also invoke ``set_tags``, which rewrites the live
+        instance tag. Class tags and a compositor's last step stay put, so a
+        forecaster cannot be retagged into receiving the target as ``X``.
+        """
+        tags: list[str] = []
+        for source in (
+            cls._instance_object_types(instance),
+            cls._class_object_types(instance),
+            cls._terminal_step_object_types(instance),
+        ):
+            for tag in source:
+                if tag not in tags:
+                    tags.append(tag)
+        return tags
 
     def _resolve_call_method_data_handle(
         self, instance: Any, handle_id: str, actual_key: str
@@ -828,13 +872,14 @@ class Executor:
         obj_types = self._object_types(instance)
         stored_x = info.get("X")
 
-        if any(tag in obj_types for tag in ("transformer", "detector", "param_est", "reconciler")):
-            return {"success": True, "data": info["y"]}
-
+        # Forecaster routing wins over a rewritten instance tag: X is exogenous.
         if "forecaster" in obj_types:
             if stored_x is None:
                 return self._no_exog_error(handle_id)
             return {"success": True, "data": stored_x}
+
+        if any(tag in obj_types for tag in ("transformer", "detector", "param_est", "reconciler")):
+            return {"success": True, "data": info["y"]}
 
         if any(
             tag in obj_types for tag in ("classifier", "regressor", "clusterer", "early_classifier")

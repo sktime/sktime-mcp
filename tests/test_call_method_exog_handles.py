@@ -222,6 +222,32 @@ def test_pipeline_instance_object_type_routes_forecaster_x(executor):
     assert "no exogenous" in missing["error"]
 
 
+def test_set_tags_cannot_route_forecaster_target_as_x(executor):
+    """call_method can invoke set_tags; X routing must still treat a forecaster as one."""
+    naive = NaiveForecaster()
+    naive.set_tags(object_type="transformer")
+    assert naive.get_tag("object_type") == "transformer"
+    assert "forecaster" in executor._object_types(naive)
+
+    resolved = executor._resolve_call_method_data_handle(naive, TRAIN, "X")
+    assert resolved["success"], resolved
+    pd.testing.assert_frame_equal(resolved["data"], executor._data_handles[TRAIN]["X"])
+
+    missing = executor._resolve_call_method_data_handle(naive, NO_X, "X")
+    assert missing["success"] is False
+    assert "no exogenous" in missing["error"]
+
+    with pytest.warns(UserWarning, match="generalised graphical pipeline"):
+        pipe = Pipeline(steps=[{"skobject": YfromX(LinearRegression()), "name": "forecaster"}])
+    pipe.set_tags(object_type="transformer")
+    assert pipe.get_tag("object_type") == "transformer"
+    assert "forecaster" in executor._object_types(pipe)
+
+    pipe_resolved = executor._resolve_call_method_data_handle(pipe, TRAIN, "X")
+    assert pipe_resolved["success"], pipe_resolved
+    pd.testing.assert_frame_equal(pipe_resolved["data"], executor._data_handles[TRAIN]["X"])
+
+
 def test_reconciler_list_object_type_uses_series_even_when_exog_present(executor):
     y, X = _frames()
     executor._data_handles["cm_rec"] = {
