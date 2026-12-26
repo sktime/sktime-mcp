@@ -344,10 +344,75 @@ def _index_to_str(index: pd.Index) -> pd.Index:
     ``index.astype(str)`` raises on a MultiIndex (panel/hierarchical
     forecasts, F-11); its levels are joined with "_", like the flattened
     interval/quantile columns.
+
+    Distinct labels such as ``1`` and ``"1"`` stringify to the same key.
+    ``to_dict()`` would then drop a prediction, so colliding keys keep a
+    type suffix.
     """
     if isinstance(index, pd.MultiIndex):
-        return pd.Index(["_".join(map(str, key)) for key in index])
-    return index.astype(str)
+        keys = ["_".join(map(str, key)) for key in index]
+        raw_values = list(index)
+    else:
+        keys = list(index.astype(str))
+        raw_values = list(index)
+    if len(keys) == len(set(keys)):
+        return pd.Index(keys)
+
+    reserved = set(keys)
+    used: set[str] = set()
+    next_n: dict[str, int] = {}
+    unique: list[str] = []
+    for value, key in zip(raw_values, keys, strict=True):
+        candidate = key
+        if candidate in used:
+            suffix = "tuple" if isinstance(value, tuple) else type(value).__name__
+            base = f"{key} ({suffix})"
+            candidate = base
+            n = next_n.get(base, 2)
+            while candidate in used or candidate in reserved:
+                candidate = f"{key} ({suffix} {n})"
+                n += 1
+            next_n[base] = n
+        used.add(candidate)
+        unique.append(candidate)
+    return pd.Index(unique)
+
+
+def _instance_index(X: Any, n_labels: int) -> pd.Index:
+    """Return the instance index that *n_labels* classifier/clusterer outputs belong to."""
+    index = getattr(X, "index", None) if X is not None else None
+    # A df-list panel is a Python list, whose ``.index`` is a method.
+    if isinstance(index, pd.Index):
+        # Observation-level panels keep (instance, time) even when each
+        # instance has a single row. Prefer the instance identifiers.
+        if isinstance(index, pd.MultiIndex):
+            instances = index.get_level_values(0).unique()
+            if len(instances) == n_labels:
+                return instances
+        if len(index) == n_labels:
+            return index
+        if hasattr(X, "__len__") and len(X) == n_labels:
+            return index
+    return pd.RangeIndex(n_labels)
+
+
+def _labels_as_series(predictions: Any, X: Any) -> Any:
+    """Attach the instance index to 1-d classifier/clusterer predictions.
+
+    ``predict`` used to serialise the raw ndarray as a JSON list, which dropped
+    the row or panel-instance identity of each label (#630).
+    """
+    if isinstance(predictions, (pd.Series, pd.DataFrame)):
+        return predictions
+    try:
+        import numpy as np
+
+        values = np.asarray(predictions)
+    except (TypeError, ValueError):
+        return predictions
+    if values.ndim != 1:
+        return predictions
+    return pd.Series(values, index=_instance_index(X, int(values.shape[0])), name="prediction")
 
 
 def _cap_prediction_rows(
@@ -453,6 +518,9 @@ def _get_index_frequency_metadata(
         freq = getattr(index, "freq", None)
         if freq is not None:
             return str(freq)
+        # pandas raises "Need at least 3 dates to infer frequency" on short indexes.
+        if len(index) < 3:
+            return fallback
         inferred = pd.infer_freq(index)
         if inferred is not None:
             return inferred
@@ -710,6 +778,12 @@ class Executor:
             error = f"Data handle '{handle_id}' not found"
         return {"error": error, **self.summarize_available_handles()}
 
+    def _touch_data_handle(self, handle_id: str) -> None:
+        """Move a handle to the end of insertion order so active sources stay."""
+        data = self._data_handles.pop(handle_id, None)
+        if data is not None:
+            self._data_handles[handle_id] = data
+
     def _register_data_handle(self, handle_id: str, data: dict[str, Any]) -> None:
         if len(self._data_handles) >= self._max_data_handles:
             self._cleanup_oldest_data(count=max(1, self._max_data_handles // 5))
@@ -817,6 +891,7 @@ class Executor:
         the target on itself).
         """
         if source in self._data_handles:
+            self._touch_data_handle(source)
             if prefer == "X":
                 X = self._data_handles[source].get("X")
                 if X is None:
@@ -875,6 +950,7 @@ class Executor:
         if X_handle:
             if X_handle not in self._data_handles:
                 return {"success": False, **self.data_handle_missing(X_handle)}
+            self._touch_data_handle(X_handle)
             x_res = self._resolve_source(X_handle, prefer="X")
             if not x_res["success"]:
                 return x_res
@@ -884,6 +960,7 @@ class Executor:
         if y_handle:
             if y_handle not in self._data_handles:
                 return {"success": False, **self.data_handle_missing(y_handle)}
+            self._touch_data_handle(y_handle)
             y = self._data_handles[y_handle]["y"]
 
         if X_dataset and X_dataset == y_dataset:
@@ -1265,7 +1342,7 @@ class Executor:
                 # But instance.predict(X) is the signature.
                 # Since kwargs["X"] has it, we can just pass X positionally
                 if mode == "predict":
-                    predictions = instance.predict(X)
+                    predictions = _labels_as_series(instance.predict(X), X)
                 elif mode == "predict_proba":
                     predictions = instance.predict_proba(X)
                 else:
@@ -1282,7 +1359,7 @@ class Executor:
                                     "to: pass X_handle or X_dataset."
                                 ),
                             }
-                        predictions = instance.predict(X)
+                        predictions = _labels_as_series(instance.predict(X), X)
                     else:
                         # predict for a transformer is transform. The series is y
                         # (as in fit, with X as extra data) or X alone; only the
@@ -1388,8 +1465,8 @@ class Executor:
                 distribution, predictions = _summarize_distribution(predictions)
 
             # Register the forecast as a data handle so it can be plotted,
-            # saved and scored (F-06). Non-frame results (ndarray from a
-            # classifier) are not handles.
+            # saved and scored (F-06). Classifier/clusterer labels are wrapped
+            # as a Series first so they keep the instance index.
             prediction_handle = None
             if isinstance(predictions, (pd.Series, pd.DataFrame)):
                 prediction_handle = self._register_prediction_handle(
