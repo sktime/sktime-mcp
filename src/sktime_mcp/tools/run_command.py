@@ -32,7 +32,9 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
         else:  # pragma: no cover - non-POSIX
             proc.kill()
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # Nothing left to kill, or the OS refused. macOS raises PermissionError
+        # when only the exited, not yet reaped shell remains in the group.
         pass
 
 
@@ -52,9 +54,10 @@ def run_command_tool(command: str) -> dict[str, Any]:
     the server's own permissions. Output is capped; see ``truncated``.
 
     The command gets ``_TIMEOUT_SECONDS`` of wall-clock time. On timeout the
-    whole process group is killed (so a backgrounded child such as
-    ``sleep 8 &`` cannot keep the stdout pipe open forever) and whatever was
-    captured so far is returned with ``timed_out: true``.
+    server tries to kill the whole process group (so a backgrounded child such
+    as ``sleep 8 &`` cannot keep the stdout pipe open forever) and returns
+    whatever was captured so far with ``timed_out: true``. Processes that
+    detached, or that the OS refused to kill, may still be running.
     """
     try:
         # start_new_session puts the shell and its children in their own
@@ -86,7 +89,7 @@ def run_command_tool(command: str) -> dict[str, Any]:
                 stdout = stdout.decode(errors="replace")
             if isinstance(stderr, bytes):
                 stderr = stderr.decode(errors="replace")
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 proc.kill()
             with suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=_CLEANUP_TIMEOUT_SECONDS)
@@ -99,8 +102,9 @@ def run_command_tool(command: str) -> dict[str, Any]:
         return {
             "success": False,
             "error": (
-                f"Command timed out after {_TIMEOUT_SECONDS} seconds; the process "
-                "group was terminated where supported. Partial output is in 'output'."
+                f"Command timed out after {_TIMEOUT_SECONDS} seconds. The server tried to "
+                "kill its process group, but some processes may still be running. "
+                "Partial output is in 'output'."
             ),
             "output": output,
             "returncode": proc.returncode,
