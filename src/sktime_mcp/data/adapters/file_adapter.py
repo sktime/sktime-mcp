@@ -247,6 +247,8 @@ class FileAdapter(DataSourceAdapter):
         """Load a JSON file written by save_data (records orient)."""
         json_options = self._options("json_options")
         json_options.setdefault("orient", "records")
+        if self.config.get("parse_dates", True) is False:
+            json_options.setdefault("convert_dates", False)
         try:
             df = pd.read_json(path, **json_options)
         except Exception as e:
