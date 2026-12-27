@@ -244,6 +244,90 @@ class TestFileAdapterOptions:
         adapter = FileAdapter({"type": "file", "path": str(csv_path), "time_column": "date"})
         assert isinstance(adapter.load().index, pd.DatetimeIndex)
 
+    @pytest.mark.parametrize(
+        "parse_dates, json_options, expect_datetime",
+        [
+            (None, {}, True),
+            (False, {}, False),
+            (True, {}, True),
+            (False, {"convert_dates": False}, False),
+            (False, {"convert_dates": ["date"]}, True),
+            (True, {"convert_dates": False}, True),
+            (False, {"orient": "columns"}, False),
+        ],
+    )
+    def test_json_parse_dates_is_honoured(
+        self, tmp_path, parse_dates, json_options, expect_datetime
+    ):
+        path = tmp_path / "tiny.json"
+        dates = ["2020-01-01", "2020-01-02", "2020-01-03"]
+        original_options = json_options.copy()
+        pd.DataFrame({"date": dates, "value": [1, 2, 3]}).to_json(
+            path, orient=json_options.get("orient", "records")
+        )
+        config = {
+            "type": "file",
+            "path": str(path),
+            "time_column": "date",
+            "json_options": json_options,
+        }
+        if parse_dates is not None:
+            config["parse_dates"] = parse_dates
+
+        index = FileAdapter(config).load().index
+        if expect_datetime:
+            assert list(index) == list(pd.to_datetime(dates))
+            assert isinstance(index, pd.DatetimeIndex)
+        else:
+            assert not isinstance(index, pd.DatetimeIndex)
+            assert list(index) == dates
+        assert json_options == original_options
+
+    @pytest.mark.parametrize("file_format", ["csv", "json"])
+    @pytest.mark.parametrize("parse_dates", [False, True])
+    def test_explicit_frequency_with_parse_dates(self, tmp_path, file_format, parse_dates):
+        path = tmp_path / f"tiny.{file_format}"
+        dates = ["2020-01-01", "2020-01-02", "2020-01-03"]
+        frame = pd.DataFrame({"date": dates, "value": [1, 2, 3]})
+        if file_format == "json":
+            frame.to_json(path, orient="records")
+        else:
+            frame.to_csv(path, index=False)
+        config = {
+            "type": "file",
+            "path": str(path),
+            "time_column": "date",
+            "target_column": "value",
+            "parse_dates": parse_dates,
+            "frequency": "D",
+        }
+        if parse_dates:
+            data = FileAdapter(config).load()
+            assert list(data.index) == list(pd.to_datetime(dates))
+            assert list(data["value"]) == [1, 2, 3]
+        else:
+            result = get_executor().load_data_source(config)
+            assert result["success"] is False
+            assert result["error_type"] == "ValueError"
+            assert "parse_dates" in result["error"]
+
+    def test_json_explicit_frequency_with_reader_date_conversion(self, tmp_path):
+        path = tmp_path / "tiny.json"
+        dates = ["2020-01-01", "2020-01-02", "2020-01-03"]
+        pd.DataFrame({"date": dates, "value": [1, 2, 3]}).to_json(path, orient="records")
+        data = FileAdapter(
+            {
+                "type": "file",
+                "path": str(path),
+                "time_column": "date",
+                "parse_dates": False,
+                "frequency": "D",
+                "json_options": {"convert_dates": ["date"]},
+            }
+        ).load()
+        assert list(data.index) == list(pd.to_datetime(dates))
+        assert list(data["value"]) == [1, 2, 3]
+
     def test_csv_options_string_is_structured_error(self, csv_path):
         adapter = FileAdapter({"type": "file", "path": str(csv_path), "csv_options": "sep=,"})
         with pytest.raises(ValueError, match="csv_options"):

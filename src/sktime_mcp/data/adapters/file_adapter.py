@@ -100,6 +100,13 @@ class FileAdapter(DataSourceAdapter):
         # Set frequency if specified
         freq = self.config.get("frequency")
         if freq:
+            if self.config.get("parse_dates", True) is False and not isinstance(
+                df.index, (pd.DatetimeIndex, pd.PeriodIndex)
+            ):
+                raise ValueError(
+                    "Cannot apply 'frequency' to an unparsed time index with parse_dates=False. "
+                    "Enable date conversion or omit 'frequency' to keep the raw index."
+                )
             # Refuse a freq whose anchor misses the timestamps: asfreq would
             # silently replace every row with NaN (F-15)
             check_frequency_alignment(df.index, freq)
@@ -247,6 +254,8 @@ class FileAdapter(DataSourceAdapter):
         """Load a JSON file written by save_data (records orient)."""
         json_options = self._options("json_options")
         json_options.setdefault("orient", "records")
+        if self.config.get("parse_dates", True) is False:
+            json_options.setdefault("convert_dates", False)
         try:
             df = pd.read_json(path, **json_options)
         except Exception as e:
