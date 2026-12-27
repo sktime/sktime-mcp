@@ -178,21 +178,31 @@ class TestRunCommandBackgroundChild:
 
     def test_refused_kill_still_reports_the_timeout(self, monkeypatch):
         # macOS refuses to signal a group that only holds the exited shell.
-        def refuse(*args):
+        real_killpg = os.killpg
+        refused = []
+
+        def refuse(pid, sig):
+            refused.append(pid)
             raise PermissionError(1, "Operation not permitted")
 
         monkeypatch.setattr(run_command_module, "_TIMEOUT_SECONDS", 1)
         monkeypatch.setattr(run_command_module, "_CLEANUP_TIMEOUT_SECONDS", 0.1)
-        monkeypatch.setattr(os, "killpg", refuse, raising=False)
+        monkeypatch.setattr(os, "killpg", refuse)
         monkeypatch.setattr(os, "kill", refuse)
         started = time.monotonic()
-        res = run_command_tool("echo started; sleep 3")
+        try:
+            res = run_command_tool("echo started; sleep 3")
 
-        assert time.monotonic() - started < 2.5
-        assert res["success"] is False
-        assert res["timed_out"] is True
-        assert res["output"] == "started"
-        assert "timed out" in res["error"].lower()
+            assert time.monotonic() - started < 2.5
+            assert res["success"] is False
+            assert res["timed_out"] is True
+            assert res["output"] == "started"
+            assert "may still be running" in res["error"]
+        finally:
+            # The refused kill left the command alive; do not leak it.
+            for pid in set(refused):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    real_killpg(pid, signal.SIGKILL)
 
     def test_timeout_returns_partial_output_and_kills_process_group(self, monkeypatch):
         monkeypatch.setattr(run_command_module, "_TIMEOUT_SECONDS", 1)
