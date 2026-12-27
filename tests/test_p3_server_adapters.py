@@ -176,6 +176,24 @@ class TestRunCommandBackgroundChild:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(int(result["output"].strip()), signal.SIGKILL)
 
+    def test_refused_kill_still_reports_the_timeout(self, monkeypatch):
+        # macOS refuses to signal a group that only holds the exited shell.
+        def refuse(*args):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(run_command_module, "_TIMEOUT_SECONDS", 1)
+        monkeypatch.setattr(run_command_module, "_CLEANUP_TIMEOUT_SECONDS", 0.1)
+        monkeypatch.setattr(os, "killpg", refuse, raising=False)
+        monkeypatch.setattr(os, "kill", refuse)
+        started = time.monotonic()
+        res = run_command_tool("echo started; sleep 3")
+
+        assert time.monotonic() - started < 2.5
+        assert res["success"] is False
+        assert res["timed_out"] is True
+        assert res["output"] == "started"
+        assert "timed out" in res["error"].lower()
+
     def test_timeout_returns_partial_output_and_kills_process_group(self, monkeypatch):
         monkeypatch.setattr(run_command_module, "_TIMEOUT_SECONDS", 1)
         started = time.monotonic()

@@ -32,7 +32,9 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
         else:  # pragma: no cover - non-POSIX
             proc.kill()
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # Nothing left to kill, or the OS refused. macOS raises PermissionError
+        # when only the exited, not yet reaped shell remains in the group.
         pass
 
 
@@ -86,7 +88,7 @@ def run_command_tool(command: str) -> dict[str, Any]:
                 stdout = stdout.decode(errors="replace")
             if isinstance(stderr, bytes):
                 stderr = stderr.decode(errors="replace")
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 proc.kill()
             with suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=_CLEANUP_TIMEOUT_SECONDS)
