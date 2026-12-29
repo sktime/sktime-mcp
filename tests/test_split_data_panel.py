@@ -45,6 +45,8 @@ def test_split_each_series(panel, args, held_out):
     assert result["success"], result
     assert result["n_test"] == len(held_out)
     assert result["train_size"] == 8 - len(held_out)
+    # Store a trains through day 3. Store b ends earlier in both splits.
+    assert result["cutoff"] == "3"
     assert isinstance(source["y"], pd.Series)
     train = [i for i in range(8) if i not in held_out]
     for key, rows in [("train_handle", train), ("test_handle", held_out)]:

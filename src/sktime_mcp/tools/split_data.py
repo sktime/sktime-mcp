@@ -50,7 +50,7 @@ def split_data_tool(
         - ``"success"`` (bool) -- True if the split completed successfully, False otherwise.
         - ``"train_handle"`` (str) -- The new unique data handle ID representing the training set.
         - ``"test_handle"`` (str) -- The new unique data handle ID representing the test set.
-        - ``"cutoff"`` (str) -- The cutoff timestamp indicating the last training timestamp.
+        - ``"cutoff"`` (str) -- The latest training timestamp across all series.
         - ``"train_size"`` (int) -- Number of observations in the training set.
         - ``"n_test"`` (int) -- Number of observations in the test set.
         - ``"error"`` (str, optional) -- Error message if "success" is False.

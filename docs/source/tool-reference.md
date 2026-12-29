@@ -309,7 +309,9 @@ one store and three in another, `test_size=0.25` holds out two rows from the
 first store and one from the second. Each series needs at least one training row.
 
 Returns `train_handle` and `test_handle`. The counts `train_size` and `n_test`
-include rows from all series.
+include rows from all series. `cutoff` is the latest training timestamp across
+all series. If one store's training data ends on day 3 and another's ends on
+day 2, `cutoff` is `"3"`.
 
 ### `transform_data`
 
