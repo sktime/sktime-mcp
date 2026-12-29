@@ -79,7 +79,7 @@ forecast behind a `prediction_handle` for plotting, inspection or saving.
 
 The execution boundary is **the user account running the server**, not a sandbox.
 
-- **Transport access:** local stdio relies on the client and operating-system process permissions. HTTP/SSE requires `SKTIME_MCP_HTTP_TOKEN`, except for the public `/` health check. Startup without a token fails unless `SKTIME_MCP_HTTP_INSECURE=true` is explicitly enabled for local testing. Protected routes require `Authorization: Bearer <token>`; configured host/origin allowlists also apply.
+- **Transport access:** local stdio relies on the client and operating-system process permissions. The HTTP app serves Streamable HTTP on `/mcp` (recommended) and legacy HTTP+SSE on `/sse` and `/messages/`. Both require `SKTIME_MCP_HTTP_TOKEN`, except for the public `/` health check. Startup without a token fails unless `SKTIME_MCP_HTTP_INSECURE=true` is explicitly enabled for local testing. Protected routes require `Authorization: Bearer <token>`; configured host/origin allowlists also apply.
 - **Description lookup:** `describe_component` resolves registered classes and known qualified aliases without evaluating input or importing client-supplied paths.
 - **Instantiation:** `instantiate` passes caller-supplied specifications to `craft()`, an expression evaluator. It checks that the result is an sktime object, but evaluation occurs before that result check. Restrict this tool to trusted specifications and clients.
 - **Shell access:** `run_command` executes arbitrary shell commands with the process's privileges. Keep it disabled or subject to explicit client approval unless needed.

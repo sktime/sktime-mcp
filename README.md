@@ -159,13 +159,13 @@ After completing the steps above, confirm the server starts with `sktime-mcp`. S
 sktime-mcp
 ```
 
-#### HTTP/SSE Mode via FastAPI (for Web Browsers or ChatGPT)
-To expose the MCP server as a REST API over SSE (Server-Sent Events) for direct consumption:
+#### HTTP Mode via FastAPI (Streamable HTTP recommended)
+To expose the MCP server over HTTP:
 ```bash
 export SKTIME_MCP_HTTP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 PYTHONPATH=src .venv/bin/uvicorn sktime_mcp.app:app --host 127.0.0.1 --port 8001
 ```
-This exposes standard SSE on `/sse` and message passing on `/messages/`. Every request except the `/` health check must send `Authorization: Bearer <token>`. The server refuses to start without `SKTIME_MCP_HTTP_TOKEN` unless you set `SKTIME_MCP_HTTP_INSECURE=true`, which is only meant for local testing.
+Streamable HTTP on `/mcp` is the recommended HTTP transport. The same process still serves the legacy HTTP+SSE routes on `/sse` and `/messages/` for older clients. Every request except the `/` health check must send `Authorization: Bearer <token>`. The server refuses to start without `SKTIME_MCP_HTTP_TOKEN` unless you set `SKTIME_MCP_HTTP_INSECURE=true`, which is only meant for local testing.
 
 > **Warning:** the server includes `run_command`, which runs arbitrary shell commands on the host. Anyone holding the token has full control of the machine. Do not expose it publicly without a token, and keep the token secret.
 
@@ -173,7 +173,7 @@ This exposes standard SSE on `/sse` and message passing on `/messages/`. Every r
 > ```bash
 > ngrok http 8001
 > ```
-> Requests through ngrok arrive with the ngrok hostname, so add it to the allowed hosts before starting the server, e.g. `SKTIME_MCP_HTTP_ALLOWED_HOSTS="<your-ngrok-id>.ngrok-free.app"`. Then use the provided `https://<your-ngrok-id>.ngrok-free.app/sse` URL in ChatGPT.
+> Requests through ngrok arrive with the ngrok hostname, so add it to the allowed hosts before starting the server, e.g. `SKTIME_MCP_HTTP_ALLOWED_HOSTS="<your-ngrok-id>.ngrok-free.app"`. Then use the provided `https://<your-ngrok-id>.ngrok-free.app/mcp` URL. Older SSE-only clients can still use `/sse`.
 
 ### Configuration (Environment Variables)
 
@@ -268,10 +268,10 @@ The server can be configured via environment variables:
 | `SKTIME_MCP_AUTO_FORMAT` | Automatically format time series data on load (`true`/`false`) | `"true"` |
 | `SKTIME_MCP_JOB_MAX_AGE_HOURS` | Hours a finished job is kept; minimum `1`; running/pending jobs are never removed | `24` |
 | `SKTIME_MCP_JOB_CLEANUP_INTERVAL` | Seconds between cleanup checks; minimum `1` | `3600` |
-| `SKTIME_MCP_HTTP_TOKEN` | Bearer token required by the HTTP/SSE app | (None, app refuses to start) |
-| `SKTIME_MCP_HTTP_INSECURE` | Allow the HTTP/SSE app to start without a token (`true`/`false`) | `"false"` |
-| `SKTIME_MCP_HTTP_ALLOWED_HOSTS` | Comma-separated `Host` header values the HTTP/SSE app accepts (DNS-rebinding protection) | `"127.0.0.1,127.0.0.1:*,localhost,localhost:*"` |
-| `SKTIME_MCP_HTTP_ALLOWED_ORIGINS` | Comma-separated `Origin` values the HTTP/SSE app accepts, also used as the CORS allow-list | (None) |
+| `SKTIME_MCP_HTTP_TOKEN` | Bearer token required by the HTTP app | (None, app refuses to start) |
+| `SKTIME_MCP_HTTP_INSECURE` | Allow the HTTP app to start without a token (`true`/`false`) | `"false"` |
+| `SKTIME_MCP_HTTP_ALLOWED_HOSTS` | Comma-separated `Host` header values the HTTP app accepts (DNS-rebinding protection) | `"127.0.0.1,127.0.0.1:*,localhost,localhost:*"` |
+| `SKTIME_MCP_HTTP_ALLOWED_ORIGINS` | Comma-separated `Origin` values the HTTP app accepts, also used as the CORS allow-list | (None) |
 | `SKTIME_MCP_MAX_HORIZON` | Maximum forecast horizon (steps) for `predict` / `split_data` / `evaluate`; larger requests are rejected up front | `10000` |
 | `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before eviction; minimum `1` | `50` |
 | `SKTIME_MCP_MAX_RESPONSE_TOKENS` | Response token budget; `0` means unlimited | `0` |
