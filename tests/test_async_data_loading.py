@@ -9,9 +9,11 @@ import asyncio
 import sys
 import unittest
 
+import pandas as pd
+
 sys.path.insert(0, "src")
 
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.runtime.executor import Executor, get_executor
 from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
 from sktime_mcp.tools.data_tools import load_data_source_tool
 
@@ -102,6 +104,44 @@ class TestAsyncDataLoadingExecutor(unittest.TestCase):
 
         # verify the handle exists
         self.assertIn(handle, executor._data_handles)
+
+    def test_reports_the_same_changes_as_a_foreground_load(self):
+        """Rows that auto-format removed or filled must be reported in the background too."""
+        executor = get_executor()
+        config = {
+            "type": "pandas",
+            "data": {
+                "date": ["2020-01-01", "2020-01-02", "2020-01-02", "2020-01-03", "2020-01-05"],
+                "value": [10, 20, 21, None, 50],
+            },
+            "time_column": "date",
+            "target_column": "value",
+        }
+        foreground = executor.load_data_source(config)
+        background = asyncio.run(executor.load_data_source_async(config))
+
+        self.assertEqual(background["changes_made"], foreground["changes_made"])
+        self.assertEqual(background["changes_made"]["duplicates_removed"], 1)
+        self.assertEqual(background["changes_made"]["gaps_filled"], 1)
+        self.assertTrue(background["formatted"])
+
+    def test_period_index_without_auto_format(self):
+        """With auto-format off, both loads must store the same kind of index."""
+        executor = Executor()
+        executor._auto_format_enabled = False
+        config = {
+            "type": "pandas",
+            "data": {"date": ["2020-01-01", "2020-02-01", "2020-03-01"], "value": [10, 20, 30]},
+            "time_column": "date",
+            "target_column": "value",
+        }
+        foreground = executor.load_data_source(config)
+        background = asyncio.run(executor.load_data_source_async(config))
+
+        for result in (foreground, background):
+            y = executor._data_handles[result["data_handle"]]["y"]
+            self.assertIsInstance(y.index, pd.PeriodIndex)
+            self.assertNotIn("changes_made", result)
 
 
 class TestAsyncDataLoadingErrors(unittest.TestCase):
