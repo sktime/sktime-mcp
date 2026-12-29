@@ -88,8 +88,8 @@ class SQLAdapter(DataSourceAdapter):
         time_col = self.config.get("time_column")
         df, index_warnings = coerce_time_index(df, time_col)
 
-        # Sort by time
-        df = df.sort_index()
+        # Sort by time. Stable, so "first" of duplicate timestamps means first in the result.
+        df = df.sort_index(kind="stable")
 
         # Set frequency if specified
         freq = self.config.get("frequency")

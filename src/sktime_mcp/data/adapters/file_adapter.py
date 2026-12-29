@@ -94,8 +94,8 @@ class FileAdapter(DataSourceAdapter):
         elif time_col is not None:
             df = df.set_index(time_col)
 
-        # Sort by time
-        df = df.sort_index()
+        # Sort by time. Stable, so "first" of duplicate timestamps means first in the file.
+        df = df.sort_index(kind="stable")
 
         # Set frequency if specified
         freq = self.config.get("frequency")

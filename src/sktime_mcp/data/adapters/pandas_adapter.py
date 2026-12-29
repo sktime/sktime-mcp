@@ -76,8 +76,8 @@ class PandasAdapter(DataSourceAdapter):
         # parsed to datetime (shared with the file and SQL adapters, F-13/F-35)
         df, index_warnings = coerce_time_index(df, time_col)
 
-        # Sort by index
-        df = df.sort_index()
+        # Sort by index. Stable, so "first" of duplicate timestamps means first in the data.
+        df = df.sort_index(kind="stable")
 
         # Infer or set frequency
         freq = self.config.get("frequency")
