@@ -249,6 +249,63 @@ def test_mixed_timezone_timestamps_are_normalised_to_utc_with_warning():
     assert any("normalised to UTC" in w for w in result["validation"]["warnings"])
 
 
+# --- Dates that can be read with the month or the day first ---------------------
+
+
+def _ambiguity_warnings(result):
+    assert result["success"], result.get("error")
+    return [w for w in result["validation"]["warnings"] if "ambiguous" in w]
+
+
+def test_day_first_months_read_as_days_give_a_warning():
+    """The first of every month, written day first, is read as twelve days in January."""
+    dates = [f"01/{month:02d}/2025" for month in range(1, 13)]
+    result = _load(
+        {
+            "type": "pandas",
+            "data": {"date": dates, "value": range(12)},
+            "time_column": "date",
+            "target_column": "value",
+        }
+    )
+    assert result["metadata"]["end_date"].startswith("2025-01-12")
+    (warning,) = _ambiguity_warnings(result)
+    assert "'01/02/2025' became 2025-01-02" in warning
+
+
+def test_ambiguous_dates_warning_names_csv_options_that_fix_it(tmp_path):
+    path = tmp_path / "monthly.csv"
+    path.write_text("date,value\n" + "".join(f"01/{m:02d}/2025,{m}\n" for m in range(1, 13)))
+    config = {"type": "file", "path": str(path), "time_column": "date", "target_column": "value"}
+    (warning,) = _ambiguity_warnings(_load(config))
+    assert "csv_options={'parse_dates': ['date'], 'dayfirst': True}" in warning
+
+    fixed = _load({**config, "csv_options": {"parse_dates": ["date"], "dayfirst": True}})
+    assert _ambiguity_warnings(fixed) == []
+    assert fixed["metadata"]["end_date"].startswith("2025-12")
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        ["2025-01-02", "2025-01-03", "2025-01-04"],
+        ["01/12/2025", "01/13/2025", "01/14/2025"],  # 13 can only be a day
+        ["01/01/2023", "01/01/2024", "01/01/2025"],  # same date either way
+        ["Jan 2, 2025", "Jan 3, 2025", "Jan 4, 2025"],
+    ],
+)
+def test_unambiguous_dates_give_no_warning(dates):
+    result = _load(
+        {
+            "type": "pandas",
+            "data": {"date": dates, "value": [1, 2, 3]},
+            "time_column": "date",
+            "target_column": "value",
+        }
+    )
+    assert _ambiguity_warnings(result) == []
+
+
 # --- F-37: exog_columns given as a bare string --------------------------------
 
 
