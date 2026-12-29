@@ -2101,6 +2101,7 @@ class Executor:
             )
 
             # auto-format if enabled
+            format_report: dict[str, Any] = {}
             if getattr(self, "_auto_format_enabled", True):
                 try:
                     format_result = self.format_data_handle(
@@ -2113,14 +2114,27 @@ class Executor:
                     if format_result["success"]:
                         data_handle = format_result["data_handle"]
                         metadata = format_result["metadata"]
+                        format_report = {
+                            "formatted": True,
+                            "changes_made": format_result["changes_made"],
+                        }
                 except Exception as e:
                     logger.warning(f"Auto-formatting failed: {e}")
+
+            if not format_report:
+                # Auto-format disabled or failed: same fallback as load_data_source (#531).
+                stored = self._data_handles.get(data_handle)
+                if stored is not None:
+                    stored["y"] = _to_period_index_if_possible(stored["y"])
+                    if stored.get("X") is not None:
+                        stored["X"] = _to_period_index_if_possible(stored["X"])
 
             result = {
                 "success": True,
                 "data_handle": data_handle,
                 "metadata": metadata,
                 "validation": validation_report,
+                **format_report,
             }
 
             # mark completed with the data_handle in the result
