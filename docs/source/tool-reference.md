@@ -303,7 +303,15 @@ Split a series into temporal train/test handles. Provide **exactly one** of
 | `test_size` | number | — | Hold-out fraction, exclusive range `(0.0, 1.0)`. The test count is rounded up, as in sktime, and must leave at least one training observation. Mutually exclusive with `fh`. |
 | `fh` | int or list | — | Integer: hold out that many final steps. List: holds out `max(fh)` steps — `fh=[1,5,10]` reserves 10. Mutually exclusive with `test_size`. |
 
-Returns `train_handle` and `test_handle`.
+For panel and hierarchical forecasts, the last index level is time. The split
+holds out the end of each series separately. For example, with five rows in
+one store and three in another, `test_size=0.25` holds out two rows from the
+first store and one from the second. Each series needs at least one training row.
+
+Returns `train_handle` and `test_handle`. The counts `train_size` and `n_test`
+include rows from all series. `cutoff` is the latest training timestamp across
+all series. If one store's training data ends on day 3 and another's ends on
+day 2, `cutoff` is `"3"`.
 
 ### `transform_data`
 
