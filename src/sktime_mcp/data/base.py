@@ -4,11 +4,45 @@ Base adapter for data sources.
 Defines the interface that all data source adapters must implement.
 """
 
+import re
 import warnings
 from abc import ABC, abstractmethod
 from typing import Any
 
 import pandas as pd
+
+# "01/02/2025", "1-2-25" or "01.02.2025 10:00": the year comes last, so the
+# first two numbers can be month and day or day and month.
+_YEAR_LAST_DATE = re.compile(r"\s*(\d{1,2})([/.-])(\d{1,2})\2\d{2,4}(?!\d)")
+
+
+def _ambiguous_dates_warning(
+    values: pd.Index, parsed: pd.DatetimeIndex, time_column: str
+) -> str | None:
+    """Return a warning if every date string can be read with the month or the day first.
+
+    pandas reads such strings month-first. Twelve months written as ``01/02/2025``
+    (1 February) then become twelve consecutive days in January, without an error.
+    A single number above 12 settles the order, so nothing is returned in that case.
+    """
+    example = None
+    for value, timestamp in zip(values, parsed, strict=True):
+        if pd.isna(value):
+            continue
+        match = _YEAR_LAST_DATE.match(value) if isinstance(value, str) else None
+        if match is None or int(match[1]) > 12 or int(match[3]) > 12:
+            return None
+        if example is None and int(match[1]) != int(match[3]):
+            example = (value, timestamp)
+    if example is None:
+        return None
+    value, timestamp = example
+    return (
+        f"Dates in {time_column!r} are ambiguous. They were read with the month first, so "
+        f"{value!r} became {timestamp:%Y-%m-%d}. If the day comes first, load the data again "
+        "with dates written as YYYY-MM-DD, or for a CSV file with csv_options="
+        f"{{'parse_dates': [{time_column!r}], 'dayfirst': True}}."
+    )
 
 
 def coerce_time_index(
@@ -24,7 +58,8 @@ def coerce_time_index(
       **not** fed to ``pd.to_datetime`` (which read them as epoch nanoseconds).
     - datetime dtypes are kept; strings are parsed with ``pd.to_datetime``.
       Timestamps with mixed UTC offsets are normalised to UTC and a warning is
-      returned instead of leaving an object index behind.
+      returned instead of leaving an object index behind. A warning is also
+      returned when the strings could be day-first or month-first.
     - anything else (booleans, ints mixed with strings, unparseable strings)
       raises ``ValueError`` naming the column.
 
@@ -106,6 +141,9 @@ def coerce_time_index(
             f"Time column {time_column!r} contains timestamps with mixed UTC offsets; "
             "they were normalised to UTC."
         )
+    ambiguous = _ambiguous_dates_warning(index, converted, time_column)
+    if ambiguous:
+        notes.append(ambiguous)
     converted.name = index.name
     df.index = converted
     return df, notes
