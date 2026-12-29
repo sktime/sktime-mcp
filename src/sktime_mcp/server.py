@@ -914,7 +914,8 @@ def get_tools() -> list[Tool]:
                 "test_size (fraction in (0, 1)) or fh (forecast horizon). fh may be an "
                 "integer (hold out that many final steps) or a list of relative horizon "
                 "indices (hold out max(fh) final steps). Returns train_handle, "
-                "test_handle, cutoff timestamp, train_size, and n_test."
+                "test_handle, cutoff timestamp, train_size, and n_test. For panel and "
+                "hierarchical forecasts, hold out the end of each series separately."
             ),
             inputSchema={
                 "type": "object",

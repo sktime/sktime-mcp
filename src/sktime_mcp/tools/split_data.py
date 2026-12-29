@@ -10,6 +10,8 @@ import math
 import uuid
 from typing import Any
 
+import pandas as pd
+
 from sktime_mcp.runtime.executor import get_executor
 from sktime_mcp.tools.fit_predict import horizon_cap_error
 
@@ -23,9 +25,8 @@ def split_data_tool(
 ) -> dict[str, Any]:
     """Split a time series data handle into train and test sets.
 
-    Uses sktime's temporal_train_test_split() when available, falling
-    back to a pandas-based implementation. Exactly one of `test_size`
-    or `fh` must be provided.
+    Uses sktime's temporal_train_test_split() to hold out the end of each
+    series. Exactly one of `test_size` or `fh` must be provided.
 
     Parameters
     ----------
@@ -114,6 +115,13 @@ def split_data_tool(
         from sktime.split import temporal_train_test_split
 
         n = len(y)
+        if isinstance(getattr(y, "index", None), pd.MultiIndex):
+            # sktime expects a frame even for a single panel target.
+            if isinstance(y, pd.Series):
+                y = y.to_frame()
+            # The shortest series must retain at least one training row.
+            levels = list(range(y.index.nlevels - 1))
+            n = y.groupby(level=levels, observed=True, sort=False).size().min()
 
         if test_size is not None:
             n_test = max(1, math.ceil(n * test_size))
@@ -126,14 +134,16 @@ def split_data_tool(
             return {
                 "success": False,
                 "error": (
-                    f"Test set would be {n_test} samples but the series only has {n} observations."
+                    f"Test set would be {n_test} samples but a series has only {n} observations."
                 ),
             }
 
+        # Let sktime round the fraction separately for each series.
+        size = test_size if test_size is not None else n_test
         if X is not None:
-            y_train, y_test, X_train, X_test = temporal_train_test_split(y, X, test_size=n_test)
+            y_train, y_test, X_train, X_test = temporal_train_test_split(y, X, test_size=size)
         else:
-            y_train, y_test = temporal_train_test_split(y, test_size=n_test)
+            y_train, y_test = temporal_train_test_split(y, test_size=size)
             X_train, X_test = None, None
 
         # --- cutoff -------------------------------------------------------
