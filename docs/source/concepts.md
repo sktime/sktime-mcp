@@ -68,7 +68,8 @@ authorized call can do on the host.
 
 ### Local and HTTP Access
 Local stdio runs as the user who starts the process and needs no HTTP token. The
-HTTP/SSE transport requires `SKTIME_MCP_HTTP_TOKEN` and an
+The HTTP app serves Streamable HTTP on `/mcp` (recommended) and keeps the
+legacy HTTP+SSE routes. Both require `SKTIME_MCP_HTTP_TOKEN` and an
 `Authorization: Bearer <token>` header on protected routes. Only the `/` health
 check is public. HTTP startup without a token is refused unless
 `SKTIME_MCP_HTTP_INSECURE=true` is explicitly enabled for local testing.

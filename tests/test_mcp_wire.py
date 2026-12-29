@@ -23,6 +23,7 @@ import pytest
 from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.shared.memory import create_client_server_memory_streams
 
 import sktime_mcp
@@ -287,6 +288,57 @@ async def test_sse_app_completes_initialize_and_serves_tools(tmp_path: Path):
                     sse_client(
                         f"http://127.0.0.1:{port}/sse",
                         headers={"Authorization": "Bearer wire-test"},
+                    ) as (read, write),
+                    ClientSession(read, write) as session,
+                ):
+                    init = await session.initialize()
+                    listed = await session.list_tools()
+                    result = await session.call_tool(
+                        "query_registry", {"task": "forecaster", "limit": 1}
+                    )
+        finally:
+            proc.terminate()
+            proc.wait(timeout=15)
+
+    assert init.server_info.name == "sktime-mcp"
+    assert len(listed.tools) == EXPECTED_TOOL_COUNT
+    assert result.is_error is False
+    assert _body(result)["success"] is True
+    assert "Unexpected ASGI message" not in log_path.read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX process handling")
+async def test_streamable_http_app_completes_initialize_and_serves_tools(tmp_path: Path):
+    """The Streamable HTTP endpoint must complete the MCP handshake over uvicorn."""
+    src_dir = str(Path(sktime_mcp.__file__).resolve().parents[1])
+    port = _free_port()
+    log_path = tmp_path / "uvicorn.log"
+    with log_path.open("w") as log:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "sktime_mcp.app:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            env={**os.environ, "PYTHONPATH": src_dir, "SKTIME_MCP_HTTP_TOKEN": "wire-test"},
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            _wait_for_http(f"http://127.0.0.1:{port}/", proc)
+            with anyio.fail_after(60):
+                async with (
+                    create_mcp_http_client(
+                        headers={"Authorization": "Bearer wire-test"}
+                    ) as http_client,
+                    streamable_http_client(
+                        f"http://127.0.0.1:{port}/mcp",
+                        http_client=http_client,
                     ) as (read, write),
                     ClientSession(read, write) as session,
                 ):

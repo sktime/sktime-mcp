@@ -6,6 +6,10 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.sse import SseServerTransport
+from mcp.server.streamable_http_manager import (
+    StreamableHTTPASGIApp,
+    StreamableHTTPSessionManager,
+)
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
 from starlette.requests import Request
@@ -50,16 +54,42 @@ class BearerTokenMiddleware:
         await response(scope, receive, send)
 
 
+class StreamableHTTPMiddleware:
+    """Serve Streamable HTTP at ``/mcp`` and ``/mcp/`` without a slash redirect.
+
+    A Starlette ``Mount`` at ``/mcp`` makes ``POST /mcp`` 307 to ``/mcp/``.
+    Some clients drop ``Authorization`` on that redirect, and the ``Location``
+    header is built from the request ``Host``. Handling both paths here keeps
+    the bearer-token and Host/Origin checks on the original request.
+    """
+
+    def __init__(self, app: ASGIApp, mcp_app: ASGIApp):
+        self.app = app
+        self.mcp_app = mcp_app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") in {"/mcp", "/mcp/"}:
+            await self.mcp_app(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+# Host/Origin checks live on each transport so DNS-rebinding protection
+# applies to both Streamable HTTP and the legacy SSE routes.
+_http_security = TransportSecuritySettings(
+    enable_dns_rebinding_protection=True,
+    allowed_hosts=settings.http_allowed_hosts,
+    allowed_origins=settings.http_allowed_origins,
+)
+
 # Define SSE transport on a relative path. The transport checks Host/Origin
 # headers itself to block DNS-rebinding attacks.
-sse = SseServerTransport(
-    "/messages/",
-    security_settings=TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=settings.http_allowed_hosts,
-        allowed_origins=settings.http_allowed_origins,
-    ),
-)
+sse = SseServerTransport("/messages/", security_settings=_http_security)
+
+# Streamable HTTP is the recommended HTTP transport. The session manager
+# must be started in the FastAPI lifespan before it can serve requests.
+session_manager = StreamableHTTPSessionManager(server, security_settings=_http_security)
+streamable_http_app = StreamableHTTPASGIApp(session_manager)
 
 
 @asynccontextmanager
@@ -74,36 +104,49 @@ async def lifespan(app: FastAPI):
             )
         logger.warning("SKTIME_MCP_HTTP_INSECURE=true: HTTP server has no authentication.")
 
-    # Start the periodic job cleanup background task
-    cleanup_task = asyncio.create_task(_periodic_job_cleanup())
-    logger.info("sktime-mcp FastAPI server starting up...")
-
-    yield
-
-    # Cleanup on shutdown
-    cleanup_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await cleanup_task
-    logger.info("sktime-mcp FastAPI server shut down.")
+    async with session_manager.run():
+        # Start the periodic job cleanup background task
+        cleanup_task = asyncio.create_task(_periodic_job_cleanup())
+        logger.info("sktime-mcp FastAPI server starting up...")
+        try:
+            yield
+        finally:
+            # Cleanup on shutdown
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
+            logger.info("sktime-mcp FastAPI server shut down.")
 
 
 # Initialize the FastAPI app
 app = FastAPI(
     title="sktime-mcp",
-    description="MCP (Model Context Protocol) layer for sktime, accessible via HTTP/SSE.",
+    description=(
+        "MCP (Model Context Protocol) layer for sktime, accessible via "
+        "Streamable HTTP and HTTP/SSE."
+    ),
     version="0.1.0",
     lifespan=lifespan,
 )
 
 # Added last so CORS is the outermost layer and answers preflight requests,
-# which never carry the Authorization header.
+# which never carry the Authorization header. Streamable HTTP sits inside
+# the bearer-token check so ``/mcp`` stays protected.
+app.add_middleware(StreamableHTTPMiddleware, mcp_app=streamable_http_app)
 app.add_middleware(BearerTokenMiddleware, token=settings.http_token)
 if settings.http_allowed_origins:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.http_allowed_origins,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "mcp-session-id",
+            "mcp-protocol-version",
+            "Last-Event-ID",
+        ],
     )
 
 
@@ -140,6 +183,10 @@ def read_root():
     return {
         "status": "online",
         "service": "sktime-mcp",
-        "endpoints": {"sse": "/sse", "messages": "/messages/"},
+        "endpoints": {
+            "streamable_http": "/mcp",
+            "sse": "/sse",
+            "messages": "/messages/",
+        },
         "docs": "/docs",
     }

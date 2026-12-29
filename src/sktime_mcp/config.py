@@ -125,7 +125,7 @@ class Settings:
     @property
     def http_token(self) -> str | None:
         """
-        Bearer token required by the HTTP/SSE app.
+        Bearer token required by the HTTP app.
         Env Var: SKTIME_MCP_HTTP_TOKEN
         Default: None (the HTTP app refuses to start unless insecure mode is on)
         """
@@ -134,7 +134,7 @@ class Settings:
     @property
     def http_insecure(self) -> bool:
         """
-        Allow the HTTP/SSE app to start without a token.
+        Allow the HTTP app to start without a token.
         Env Var: SKTIME_MCP_HTTP_INSECURE
         Default: False
         """
@@ -143,7 +143,7 @@ class Settings:
     @property
     def http_allowed_hosts(self) -> list[str]:
         """
-        Comma-separated Host header values accepted by the HTTP/SSE app.
+        Comma-separated Host header values accepted by the HTTP app.
         Env Var: SKTIME_MCP_HTTP_ALLOWED_HOSTS
         Default: "127.0.0.1,127.0.0.1:*,localhost,localhost:*"
         """
@@ -155,7 +155,7 @@ class Settings:
     @property
     def http_allowed_origins(self) -> list[str]:
         """
-        Comma-separated Origin values accepted by the HTTP/SSE app (also the CORS allow-list).
+        Comma-separated Origin values accepted by the HTTP app (also the CORS allow-list).
         Env Var: SKTIME_MCP_HTTP_ALLOWED_ORIGINS
         Default: "" (no cross-origin browser access)
         """
