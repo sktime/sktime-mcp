@@ -300,6 +300,23 @@ def test_ambiguous_dates_warning_names_csv_options_that_fix_it(tmp_path):
     assert fixed["metadata"]["end_date"].startswith("2025-12")
 
 
+def test_csv_options_parse_dates_still_parses_compact_dates(tmp_path):
+    path = tmp_path / "daily.csv"
+    path.write_text("date,value\n20250101,1\n20250102,2\n20250103,3\n")
+    result = _load(
+        {
+            "type": "file",
+            "path": str(path),
+            "time_column": "date",
+            "target_column": "value",
+            "csv_options": {"parse_dates": ["date"]},
+        }
+    )
+    assert result["metadata"]["frequency"] != "Integer"
+    assert result["metadata"]["start_date"].startswith("2025-01-01")
+    assert result["metadata"]["end_date"].startswith("2025-01-03")
+
+
 @pytest.mark.parametrize(
     "dates",
     [
