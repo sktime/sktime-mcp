@@ -252,8 +252,8 @@ print(predictions)
 from {module} import {func}
 y = {func}()
 
-{var_name}.fit(y)
 fh = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]  # 12-step ahead forecast
+{var_name}.fit(y, fh=fh)
 predictions = {var_name}.predict(fh=fh)
 print(predictions)
 """
