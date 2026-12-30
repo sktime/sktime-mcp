@@ -192,15 +192,24 @@ class FileAdapter(DataSourceAdapter):
         # not in which order, load() still parses it, to warn about ambiguous dates.
         time_col = self.config.get("time_column")
         parse_dates = csv_options.get("parse_dates")
-        if (
+        parse_later = (
             isinstance(parse_dates, list)
             and time_col in parse_dates
             and self.config.get("parse_dates", True) is not False
             and not {"dayfirst", "date_format"} & csv_options.keys()
-        ):
+        )
+        if parse_later:
             csv_options["parse_dates"] = [col for col in parse_dates if col != time_col]
         try:
             df = pd.read_csv(path, **csv_options)
+            if (
+                parse_later
+                and time_col in df.columns
+                and pd.api.types.is_numeric_dtype(df[time_col])
+            ):
+                # Dates like 20250101 were read as numbers, which load() would keep.
+                # They are not ambiguous, so let pandas parse them as requested.
+                df = pd.read_csv(path, **{**csv_options, "parse_dates": parse_dates})
         except Exception as e:
             raise ValueError(f"Error reading CSV file: {e}") from e
 
