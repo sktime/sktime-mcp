@@ -188,7 +188,17 @@ class FileAdapter(DataSourceAdapter):
         # Note: the time column is parsed to datetime in load() after we've
         # confirmed it exists — passing parse_dates=[col] here for a missing
         # column leaks a raw pandas "Missing column provided to 'parse_dates'"
-        # error (#533 / NB-11).
+        # error (#533 / NB-11). If csv_options asks pandas to parse it anyway, but
+        # not in which order, load() still parses it, to warn about ambiguous dates.
+        time_col = self.config.get("time_column")
+        parse_dates = csv_options.get("parse_dates")
+        if (
+            isinstance(parse_dates, list)
+            and time_col in parse_dates
+            and self.config.get("parse_dates", True) is not False
+            and not {"dayfirst", "date_format"} & csv_options.keys()
+        ):
+            csv_options["parse_dates"] = [col for col in parse_dates if col != time_col]
         try:
             df = pd.read_csv(path, **csv_options)
         except Exception as e:
