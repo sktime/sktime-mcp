@@ -13,7 +13,7 @@ import pandas as pd
 
 # "01/02/2025", "1-2-25" or "01.02.2025 10:00": the year comes last, so the
 # first two numbers can be month and day or day and month.
-_YEAR_LAST_DATE = re.compile(r"\s*(\d{1,2})([/.-])(\d{1,2})\2\d{2,4}(?!\d)")
+_YEAR_LAST_DATE = re.compile(r"\s*(\d{1,2})\s*([/.-])\s*(\d{1,2})\s*\2\s*\d{2,4}(?!\d)")
 
 
 def _ambiguous_dates_warning(
@@ -27,7 +27,7 @@ def _ambiguous_dates_warning(
     """
     example = None
     for value, timestamp in zip(values, parsed, strict=True):
-        if pd.isna(value):
+        if pd.isna(timestamp):
             continue
         match = _YEAR_LAST_DATE.match(value) if isinstance(value, str) else None
         if match is None or int(match[1]) > 12 or int(match[3]) > 12:
