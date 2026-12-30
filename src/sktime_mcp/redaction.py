@@ -34,6 +34,7 @@ _CREDENTIAL_KEY_PATTERN = re.compile(
 _PAIR_SEPARATORS = re.compile(r"([&;])")
 _URL_PATTERN = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>\"']+")
 _USERINFO_PATTERN = re.compile(r"(://)([^/?#\s]*@)")
+_KEY_WORD = re.compile(r"\S*\w\S*")
 
 
 def is_credential_key(key: Any) -> bool:
@@ -44,15 +45,17 @@ def is_credential_key(key: Any) -> bool:
 def _redact_pairs(text: str) -> str:
     """Mask the value of every credential-like ``key=value`` pair in *text*.
 
-    Pairs are separated by ``&`` or ``;``. The original encoding and
-    ordering of untouched pairs is preserved.
+    Pairs are separated by ``&`` or ``;``, and the key is the last word
+    before ``=``. The original encoding and ordering of untouched pairs is
+    preserved.
     """
     parts = _PAIR_SEPARATORS.split(text)
     for i, part in enumerate(parts):
         if part in ("&", ";") or "=" not in part:
             continue
         key, _, _value = part.partition("=")
-        if is_credential_key(unquote_plus(key.strip())):
+        words = _KEY_WORD.findall(key)
+        if words and is_credential_key(unquote_plus(words[-1])):
             parts[i] = f"{key}={MASK}"
     return "".join(parts)
 
