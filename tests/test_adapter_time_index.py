@@ -257,9 +257,10 @@ def _ambiguity_warnings(result):
     return [w for w in result["validation"]["warnings"] if "ambiguous" in w]
 
 
-def test_day_first_months_read_as_days_give_a_warning():
+@pytest.mark.parametrize("template", ["01/{:02d}/2025", "01 / {:02d} / 2025"])
+def test_day_first_months_read_as_days_give_a_warning(template):
     """The first of every month, written day first, is read as twelve days in January."""
-    dates = [f"01/{month:02d}/2025" for month in range(1, 13)]
+    dates = [template.format(month) for month in range(1, 13)]
     result = _load(
         {
             "type": "pandas",
@@ -270,7 +271,20 @@ def test_day_first_months_read_as_days_give_a_warning():
     )
     assert result["metadata"]["end_date"].startswith("2025-01-12")
     (warning,) = _ambiguity_warnings(result)
-    assert "'01/02/2025' became 2025-01-02" in warning
+    assert f"{dates[1]!r} became 2025-01-02" in warning
+
+
+@pytest.mark.parametrize("missing", [None, "", "NaT"])
+def test_missing_dates_do_not_hide_the_warning(missing):
+    result = _load(
+        {
+            "type": "pandas",
+            "data": {"date": ["01/01/2025", "01/02/2025", missing], "value": [1, 2, 3]},
+            "time_column": "date",
+            "target_column": "value",
+        }
+    )
+    assert _ambiguity_warnings(result)
 
 
 def test_ambiguous_dates_warning_names_csv_options_that_fix_it(tmp_path):
@@ -279,6 +293,7 @@ def test_ambiguous_dates_warning_names_csv_options_that_fix_it(tmp_path):
     config = {"type": "file", "path": str(path), "time_column": "date", "target_column": "value"}
     (warning,) = _ambiguity_warnings(_load(config))
     assert "csv_options={'parse_dates': ['date'], 'dayfirst': True}" in warning
+    assert _ambiguity_warnings(_load({**config, "csv_options": {"parse_dates": ["date"]}}))
 
     fixed = _load({**config, "csv_options": {"parse_dates": ["date"], "dayfirst": True}})
     assert _ambiguity_warnings(fixed) == []
