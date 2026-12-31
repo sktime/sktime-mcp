@@ -58,6 +58,36 @@ def _validate_horizon(horizon: Any) -> dict[str, Any]:
     return {"valid": True, "horizon": horizon, "warnings": warnings}
 
 
+def _normalize_fit_fh(fh: Any) -> tuple[Any, str | None]:
+    """Coerce an ``fh`` scalar or list to ints, or return a structured error.
+
+    Accepts ints and integral floats (``3.0`` is a valid JSON integer, F-46);
+    a scalar stays a scalar and a list stays a list, in the given order.
+    """
+    if fh is None:
+        return None, None
+    if isinstance(fh, list):
+        if not fh:
+            return None, "fh must not be an empty list."
+        steps = []
+        for step in fh:
+            coerced, err = coerce_integer(step, "fh")
+            if err:
+                return None, f'{err} Example: {{"fh": [1, 2, 3]}}'
+            if coerced <= 0:
+                return None, (
+                    f"Invalid fh={coerced}. fh must be a positive integer greater than 0."
+                )
+            steps.append(coerced)
+        return steps, None
+    coerced, err = coerce_integer(fh, "fh")
+    if err:
+        return None, f'{err} Example: {{"fh": 12}}'
+    if coerced <= 0:
+        return None, f"Invalid fh={coerced}. fh must be a positive integer greater than 0."
+    return coerced, None
+
+
 def fit_tool(
     estimator_handle: str,
     X_dataset: str | None = None,
@@ -73,6 +103,10 @@ def fit_tool(
     X_handle resolves to a data handle's exogenous columns; when only
     y_handle is given and that handle carries X, it is used automatically.
     """
+    fh, fh_error = _normalize_fit_fh(fh)
+    if fh_error:
+        return {"success": False, "error": fh_error}
+
     executor = get_executor()
 
     # Resolve up front so bad inputs fail synchronously even with run_async.
