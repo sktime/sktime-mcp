@@ -23,7 +23,7 @@ import pytest
 
 from sktime_mcp.data.adapters.file_adapter import FileAdapter
 from sktime_mcp.data.adapters.sql_adapter import SQLAdapter
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.runtime.executor import Executor, get_executor
 from sktime_mcp.runtime.handles import get_handle_manager
 from sktime_mcp.server import sanitize_for_json
 from sktime_mcp.tools import run_command as run_command_module
@@ -126,6 +126,60 @@ class TestIntegralFloats:
         try:
             fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=[1.0, 3.0])
             assert fit_res["success"], fit_res
+        finally:
+            _release(h)
+
+    @pytest.mark.parametrize(
+        ("fh", "expected"),
+        [(3.0, 3), ([1.0, 3.0], [1, 3])],
+    )
+    def test_fit_forwards_normalized_fh_to_executor(self, monkeypatch, fh, expected):
+        seen = []
+        orig_fit = Executor.fit
+
+        def spy(self, handle_id, y, X=None, fh=None):
+            seen.append(fh)
+            return orig_fit(self, handle_id, y, X=X, fh=fh)
+
+        monkeypatch.setattr(Executor, "fit", spy)
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=fh)
+            assert fit_res["success"], fit_res
+            assert seen == [expected]
+            forwarded = seen[0] if isinstance(seen[0], list) else [seen[0]]
+            assert all(type(step) is int for step in forwarded)
+        finally:
+            _release(h)
+
+    async def test_fit_async_forwards_normalized_fh_to_executor(self, monkeypatch):
+        import asyncio
+
+        from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
+
+        seen = []
+        orig_fit = Executor.fit
+
+        def spy(self, handle_id, y, X=None, fh=None):
+            seen.append(fh)
+            return orig_fit(self, handle_id, y, X=X, fh=fh)
+
+        monkeypatch.setattr(Executor, "fit", spy)
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            res = fit_tool(estimator_handle=h, y_dataset="airline", fh=3.0, run_async=True)
+            assert res["success"], res
+            job_manager = get_job_manager()
+            deadline = time.time() + 10
+            job = None
+            while time.time() < deadline:
+                job = job_manager.get_job(res["job_id"])
+                if job is not None and job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+                    break
+                await asyncio.sleep(0.05)
+            assert job is not None and job.status is JobStatus.COMPLETED, res
+            assert seen == [3]
+            assert type(seen[0]) is int
         finally:
             _release(h)
 
