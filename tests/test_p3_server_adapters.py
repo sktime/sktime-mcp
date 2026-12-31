@@ -23,7 +23,7 @@ import pytest
 
 from sktime_mcp.data.adapters.file_adapter import FileAdapter
 from sktime_mcp.data.adapters.sql_adapter import SQLAdapter
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.runtime.executor import Executor, get_executor
 from sktime_mcp.runtime.handles import get_handle_manager
 from sktime_mcp.server import sanitize_for_json
 from sktime_mcp.tools import run_command as run_command_module
@@ -107,6 +107,103 @@ class TestIntegralFloats:
 
     def test_predict_rejects_non_integral_float_horizon(self):
         res = predict_tool(estimator_handle="est_does_not_matter", horizon=2.5)
+        assert res["success"] is False
+        assert "integer" in res["error"]
+
+    def test_fit_accepts_integral_float_fh_and_predict_works(self):
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=3.0)
+            assert fit_res["success"], fit_res
+            res = predict_tool(estimator_handle=h, horizon=3)
+            assert res["success"], res
+            assert len(res["predictions"]) == 3
+        finally:
+            _release(h)
+
+    def test_fit_accepts_integral_float_list_fh(self):
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=[1.0, 3.0])
+            assert fit_res["success"], fit_res
+        finally:
+            _release(h)
+
+    @pytest.mark.parametrize(
+        ("fh", "expected"),
+        [(3.0, 3), ([1.0, 3.0], [1, 3])],
+    )
+    def test_fit_forwards_normalized_fh_to_executor(self, monkeypatch, fh, expected):
+        seen = []
+        orig_fit = Executor.fit
+
+        def spy(self, handle_id, y, X=None, fh=None):
+            seen.append(fh)
+            return orig_fit(self, handle_id, y, X=X, fh=fh)
+
+        monkeypatch.setattr(Executor, "fit", spy)
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=fh)
+            assert fit_res["success"], fit_res
+            assert seen == [expected]
+            forwarded = seen[0] if isinstance(seen[0], list) else [seen[0]]
+            assert all(type(step) is int for step in forwarded)
+        finally:
+            _release(h)
+
+    async def test_fit_async_forwards_normalized_fh_to_executor(self, monkeypatch):
+        import asyncio
+
+        from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
+
+        seen = []
+        orig_fit = Executor.fit
+
+        def spy(self, handle_id, y, X=None, fh=None):
+            seen.append(fh)
+            return orig_fit(self, handle_id, y, X=X, fh=fh)
+
+        monkeypatch.setattr(Executor, "fit", spy)
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            res = fit_tool(estimator_handle=h, y_dataset="airline", fh=3.0, run_async=True)
+            assert res["success"], res
+            job_manager = get_job_manager()
+            deadline = time.time() + 10
+            job = None
+            while time.time() < deadline:
+                job = job_manager.get_job(res["job_id"])
+                if job is not None and job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+                    break
+                await asyncio.sleep(0.05)
+            assert job is not None and job.status is JobStatus.COMPLETED, res
+            assert seen == [3]
+            assert type(seen[0]) is int
+        finally:
+            _release(h)
+
+    @pytest.mark.parametrize(
+        ("fh", "fragment"),
+        [
+            (2.5, "integer"),
+            ([1.5], "integer"),
+            (True, "integer"),
+            ([True], "integer"),
+            (0, "positive"),
+            ([1.0, 0.0], "positive"),
+            ([], "empty"),
+        ],
+    )
+    def test_fit_rejects_invalid_fh_with_structured_error(self, fh, fragment):
+        res = fit_tool(estimator_handle="est_does_not_matter", y_dataset="airline", fh=fh)
+        assert res["success"] is False
+        assert fragment in res["error"]
+
+    def test_fit_rejects_non_integral_float_fh_async_without_running(self):
+        res = fit_tool(
+            estimator_handle="est_does_not_matter", y_dataset="airline", fh=2.5, run_async=True
+        )
         assert res["success"] is False
         assert "integer" in res["error"]
 
