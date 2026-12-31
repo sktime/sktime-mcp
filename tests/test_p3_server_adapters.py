@@ -110,6 +110,49 @@ class TestIntegralFloats:
         assert res["success"] is False
         assert "integer" in res["error"]
 
+    def test_fit_accepts_integral_float_fh_and_predict_works(self):
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=3.0)
+            assert fit_res["success"], fit_res
+            res = predict_tool(estimator_handle=h, horizon=3)
+            assert res["success"], res
+            assert len(res["predictions"]) == 3
+        finally:
+            _release(h)
+
+    def test_fit_accepts_integral_float_list_fh(self):
+        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
+        try:
+            fit_res = fit_tool(estimator_handle=h, y_dataset="airline", fh=[1.0, 3.0])
+            assert fit_res["success"], fit_res
+        finally:
+            _release(h)
+
+    @pytest.mark.parametrize(
+        ("fh", "fragment"),
+        [
+            (2.5, "integer"),
+            ([1.5], "integer"),
+            (True, "integer"),
+            ([True], "integer"),
+            (0, "positive"),
+            ([1.0, 0.0], "positive"),
+            ([], "empty"),
+        ],
+    )
+    def test_fit_rejects_invalid_fh_with_structured_error(self, fh, fragment):
+        res = fit_tool(estimator_handle="est_does_not_matter", y_dataset="airline", fh=fh)
+        assert res["success"] is False
+        assert fragment in res["error"]
+
+    def test_fit_rejects_non_integral_float_fh_async_without_running(self):
+        res = fit_tool(
+            estimator_handle="est_does_not_matter", y_dataset="airline", fh=2.5, run_async=True
+        )
+        assert res["success"] is False
+        assert "integer" in res["error"]
+
 
 # ---------------------------------------------------------------------------
 # F-48: the JSON-string `tags` branch is unreachable (schema says object)
