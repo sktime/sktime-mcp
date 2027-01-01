@@ -9,7 +9,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from sktime_mcp.registry.interface import EstimatorNode, get_registry
+from sktime_mcp.registry.interface import get_registry
 
 logger = logging.getLogger(__name__)
 
@@ -146,23 +146,6 @@ class TagResolver:
             return info.description
         return f"Tag '{tag_name}' (no description available)"
 
-    def get_tags_by_category(self, category: str) -> list[TagInfo]:
-        """
-        Get all known tags in a specific category.
-
-        Args:
-            category: Category name (e.g., "capability", "data", "behavior")
-
-        Returns:
-            List of TagInfo objects in that category
-        """
-        return [tag for tag in self.tag_definitions.values() if tag.category == category]
-
-    def get_all_categories(self) -> list[str]:
-        """Get list of all tag categories."""
-        categories = {tag.category for tag in self.tag_definitions.values()}
-        return sorted(categories)
-
     def explain_tags(self, tags: dict[str, Any]) -> dict[str, str]:
         """
         Get human-readable explanations for a set of tags.
@@ -187,101 +170,6 @@ class TagResolver:
                 explanations[tag_name] = f"{tag_name}: {tag_value}"
 
         return explanations
-
-    def filter_estimators_by_capability(
-        self,
-        task: str | None = None,
-        probabilistic: bool | None = None,
-        handles_missing: bool | None = None,
-        multivariate: bool | None = None,
-    ) -> list[EstimatorNode]:
-        """
-        Filter estimators by common capability requirements.
-
-        This is a convenience method that translates human-friendly
-        requirements into the appropriate tag queries.
-
-        Args:
-            task: Task type filter
-            probabilistic: Require probabilistic predictions
-            handles_missing: Require missing data handling
-            multivariate: Require multivariate support
-
-        Returns:
-            List of matching EstimatorNode objects
-        """
-        tags = {}
-
-        if probabilistic is not None:
-            tags["capability:pred_int"] = probabilistic
-
-        if handles_missing is not None:
-            tags["capability:missing_values"] = handles_missing
-
-        if multivariate is not None:
-            tags["capability:multivariate"] = multivariate
-
-        return self._registry.get_all_estimators(task=task, tags=tags if tags else None)
-
-    def check_compatibility(
-        self,
-        estimator: EstimatorNode,
-        requirements: dict[str, Any],
-    ) -> dict[str, bool]:
-        """
-        Check if an estimator meets specific requirements.
-
-        Args:
-            estimator: The estimator to check
-            requirements: Dictionary of required tag values
-
-        Returns:
-            Dictionary mapping requirement names to whether they are met
-        """
-        results = {}
-
-        for req_name, req_value in requirements.items():
-            actual_value = estimator.tags.get(req_name)
-            results[req_name] = actual_value == req_value
-
-        return results
-
-    def suggest_similar_estimators(
-        self,
-        estimator: EstimatorNode,
-        max_results: int = 5,
-    ) -> list[EstimatorNode]:
-        """
-        Find estimators with similar capabilities.
-
-        Args:
-            estimator: Reference estimator
-            max_results: Maximum number of results
-
-        Returns:
-            List of similar estimators (same task, similar tags)
-        """
-        # Get all estimators of the same task
-        same_task = self._registry.get_all_estimators(task=estimator.task)
-
-        # Score by tag similarity
-        scored = []
-        for candidate in same_task:
-            if candidate.name == estimator.name:
-                continue
-
-            # Count matching tags
-            score = 0
-            for tag_name, tag_value in estimator.tags.items():
-                if candidate.tags.get(tag_name) == tag_value:
-                    score += 1
-
-            scored.append((candidate, score))
-
-        # Sort by score descending
-        scored.sort(key=lambda x: x[1], reverse=True)
-
-        return [s[0] for s in scored[:max_results]]
 
 
 # Singleton instance

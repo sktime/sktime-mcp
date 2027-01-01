@@ -1,23 +1,19 @@
 """Regression tests for #556 item 23 (audit F-33): secrets must not leak into
 adapter metadata, error messages or the server log."""
 
-import http.server
+import dataclasses
 import json
 import logging
-import threading
-from unittest.mock import patch
 
-import pandas as pd
 import pytest
 
-from sktime_mcp.data.adapters.sql_adapter import SQLAdapter
-from sktime_mcp.data.adapters.url_adapter import UrlAdapter
 from sktime_mcp.redaction import (
     redact_connection_string,
     redact_errors,
     redact_for_logging,
     redact_url,
 )
+from sktime_mcp.tools.catalog import TOOLS
 from tests.test_mcp_wire import _connected_session
 
 SECRET = "s3cr3tPW"
@@ -46,8 +42,7 @@ class TestConnectionStringRedaction:
         ],
     )
     def test_sanitize_connection_string_masks_credentials(self, conn, must_keep):
-        adapter = SQLAdapter({})
-        out = adapter._sanitize_connection_string(conn)
+        out = redact_connection_string(conn)
         assert SECRET not in out
         assert TOKEN not in out
         assert "***" in out
@@ -65,97 +60,6 @@ class TestConnectionStringRedaction:
     def test_userinfo_password_masked_but_username_kept(self):
         out = redact_url(f"postgresql://alice:{SECRET}@host/db")
         assert out == "postgresql://alice:***@host/db"
-
-    def test_sql_metadata_connection_is_redacted(self):
-        pytest.importorskip("sqlalchemy")
-        conn = f"postgresql://alice:{SECRET}@host/db?password={SECRET}"
-        adapter = SQLAdapter({"connection_string": conn, "table": "t", "time_column": "date"})
-        frame = pd.DataFrame(
-            {"date": pd.date_range("2020-01-01", periods=3, freq="D"), "value": [1.0, 2.0, 3.0]}
-        )
-
-        class _Engine:
-            def dispose(self):
-                pass
-
-        with (
-            patch("sqlalchemy.create_engine", return_value=_Engine()),
-            patch("pandas.read_sql", return_value=frame),
-        ):
-            adapter.load()
-
-        meta = adapter.get_metadata()
-        assert SECRET not in json.dumps(meta)
-        assert meta["connection"] == "postgresql://alice:***@host/db?password=***"
-
-
-# ---------------------------------------------------------------------------
-# URLs (URL adapter)
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def csv_http_server(tmp_path):
-    """Serve a tiny CSV over a local http.server; always shut down."""
-    (tmp_path / "data.csv").write_text("date,value\n2020-01-01,1\n2020-01-02,2\n2020-01-03,3\n")
-
-    class Handler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(tmp_path), **kwargs)
-
-        def log_message(self, *args):  # keep test output quiet
-            pass
-
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5)
-
-
-class TestUrlRedaction:
-    def test_metadata_url_is_redacted(self, csv_http_server):
-        url = f"{csv_http_server}/data.csv?token={TOKEN}&sep=%2C"
-        adapter = UrlAdapter({"type": "url", "url": url, "time_column": "date"})
-        df = adapter.load()
-        assert len(df) == 3
-        meta = adapter.get_metadata()
-        assert TOKEN not in json.dumps(meta)
-        assert meta["url"] == f"{csv_http_server}/data.csv?token=***&sep=%2C"
-
-    async def test_async_metadata_url_is_redacted(self, csv_http_server):
-        pytest.importorskip("aiohttp")
-        url = f"{csv_http_server}/data.csv?token={TOKEN}"
-        adapter = UrlAdapter({"type": "url", "url": url, "time_column": "date"})
-        await adapter.load_async()
-        assert TOKEN not in json.dumps(adapter.get_metadata())
-
-    def test_error_message_is_redacted(self):
-        url = f"https://alice:{SECRET}@files.example.com/data.csv?token={TOKEN}"
-        adapter = UrlAdapter({"type": "url", "url": url})
-        with (
-            patch("urllib.request.OpenerDirector.open", side_effect=OSError("boom")),
-            pytest.raises(ValueError) as excinfo,
-        ):
-            adapter.load()
-        msg = str(excinfo.value)
-        assert SECRET not in msg
-        assert TOKEN not in msg
-        assert "alice:***@files.example.com/data.csv?token=***" in msg
-        assert "boom" in msg
-
-    async def test_async_http_error_is_redacted(self, csv_http_server):
-        pytest.importorskip("aiohttp")
-        url = f"{csv_http_server}/missing.csv?token={TOKEN}"
-        adapter = UrlAdapter({"type": "url", "url": url})
-        with pytest.raises(ValueError) as excinfo:
-            await adapter.load_async()
-        assert TOKEN not in str(excinfo.value)
-        assert "HTTP 404" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
@@ -222,14 +126,8 @@ class TestRedactForLogging:
 # Server log via call_tool
 # ---------------------------------------------------------------------------
 
-SQL_ARGS = {
-    "config": {
-        "type": "sql",
-        "connection_string": f"postgresql://alice:{SECRET}@127.0.0.1:1/db?password={SECRET}",
-        "table": "t",
-        "api_key": "sk-live-123",
-    }
-}
+URL = f"postgresql://alice:{SECRET}@127.0.0.1:1/db?password={SECRET}"
+ARGS = {"path": URL, "options": {"api_key": "sk-live-123"}}
 
 
 async def _call_tool(name, arguments):
@@ -242,18 +140,20 @@ def _log_text(caplog):
 
 
 class TestServerLogRedaction:
-    async def test_exception_chain_is_redacted_in_response_and_rendered_logs(self, caplog):
+    async def test_exception_chain_is_redacted_in_response_and_rendered_logs(
+        self, caplog, monkeypatch
+    ):
         caplog.set_level(logging.DEBUG)
-        url = f"mysql://demo:{SECRET}@example.invalid/db"
 
-        def fail(*args, **kwargs):
+        def fail(**kwargs):
             try:
-                raise OSError(f"Connection failed for {url}")
+                raise OSError(f"Connection failed for {URL}")
             except OSError as exc:
-                raise RuntimeError(f"Could not load {url}") from exc
+                raise RuntimeError(f"Could not load {URL}") from exc
 
-        with patch("sktime_mcp.server.load_data_source_tool", side_effect=fail):
-            response = await _call_tool("load_data_source", SQL_ARGS)
+        entry = dataclasses.replace(TOOLS["load_data"], function=fail)
+        monkeypatch.setitem(TOOLS, "load_data", entry)
+        response = await _call_tool("load_data", ARGS)
         assert response.is_error
         assert SECRET not in response.content[0].text
         assert SECRET not in caplog.text
@@ -261,60 +161,32 @@ class TestServerLogRedaction:
         assert "RuntimeError" in caplog.text
         assert "OSError" in caplog.text
 
-    async def test_adapter_failure_is_redacted_in_runtime_logs_and_response(self, caplog):
+    async def test_sktime_failure_is_redacted_in_logs_and_response(self, caplog):
         caplog.set_level(logging.DEBUG)
-        url = f"https://demo:{SECRET}@example.invalid/data.csv"
-        with patch(
-            "urllib.request.OpenerDirector.open", side_effect=OSError(f"Cannot download {url}")
-        ):
-            response = await _call_tool("load_data_source", {"config": {"type": "url", "url": url}})
+        response = await _call_tool("instantiate", {"spec": f"open({URL!r})"})
         body = json.loads(response.content[0].text)
         assert body["success"] is False
         assert SECRET not in body["error"]
         assert SECRET not in caplog.text
-        assert any(record.name == "sktime_mcp.runtime.executor" for record in caplog.records)
+        assert any(record.name == "sktime_mcp.core.calls" for record in caplog.records)
 
     async def test_info_log_has_summary_but_no_secrets(self, caplog):
         caplog.set_level(logging.INFO, logger="sktime_mcp.server")
-        await _call_tool("load_data_source", SQL_ARGS)
+        await _call_tool("load_data", ARGS)
         text = _log_text(caplog)
         assert SECRET not in text
         assert "sk-live-123" not in text
-        assert "=== Tool Call: load_data_source ===" in text
+        assert "=== Tool Call: load_data ===" in text
         assert "alice:***@127.0.0.1:1/db?password=***" in text
-        assert "=== Result for load_data_source: success=False keys=[" in text
+        assert "=== Result for load_data: success=False keys=[" in text
         assert "bytes=" in text
         # The full result body is not logged at INFO.
-        assert "Result body for load_data_source" not in text
+        assert "Result body for load_data" not in text
 
     async def test_debug_log_has_redacted_body(self, caplog):
         caplog.set_level(logging.DEBUG, logger="sktime_mcp.server")
-        await _call_tool("load_data_source", SQL_ARGS)
+        await _call_tool("load_data", ARGS)
         text = _log_text(caplog)
         assert SECRET not in text
-        assert "Result body for load_data_source" in text
+        assert "Result body for load_data" in text
         assert '"success": false' in text
-
-    async def test_inline_data_is_not_logged_verbatim(self, caplog):
-        caplog.set_level(logging.DEBUG, logger="sktime_mcp.server")
-        values = [1000.5 + i for i in range(300)]
-        dates = [str(d.date()) for d in pd.date_range("2020-01-01", periods=300, freq="D")]
-        args = {
-            "config": {
-                "type": "pandas",
-                "data": {"date": dates, "value": values},
-                "time_column": "date",
-                "target_column": "value",
-            }
-        }
-        response = await _call_tool("load_data_source", args)
-        text = _log_text(caplog)
-        assert "<list: 300 items>" in text
-        assert "1150.5" not in text  # a mid-payload row is not in the log
-
-        # Release the handle the call created so other tests see a clean registry.
-        from sktime_mcp.tools.data_tools import release_data_handle_tool
-
-        handle = json.loads(response.content[0].text).get("data_handle")
-        if handle:
-            release_data_handle_tool(handle)

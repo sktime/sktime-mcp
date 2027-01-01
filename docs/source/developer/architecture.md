@@ -1,91 +1,68 @@
 # Architecture
 
-`sktime-mcp` is a specialized implementation of the Model Context Protocol (MCP) server designed to expose the `sktime` library's capabilities to Large Language Models.
+`sktime-mcp` lets an assistant do in tools what a person does with sktime in Python. One
+rule shapes the design: **sktime does the work**. The server finds names, builds
+arguments, calls sktime and describes what came back. It has no branches per estimator
+type, no defaults of its own and no copy of anything sktime does, so a new estimator,
+splitter or function in sktime works without a change here.
 
-## High-Level Overview
+## Layers
 
-The server operates as a bridge between the stateless nature of LLM interactions and the stateful requirements of machine learning workflows. It manages object lifecycles, provides semantic discovery of estimators, and handles complex data ingestion.
-
-| Layer | Current implementation | Responsibility |
+| Layer | Modules | Responsibility |
 | :--- | :--- | :--- |
-| MCP protocol | `server.py` | Advertise tool schemas and dispatch requests. |
-| Tool functions | `tools/` | Validate tool-specific inputs and assemble responses. |
-| Execution | `runtime/executor.py` | Resolve data and run sktime operations. |
-| State | `runtime/handles.py`, `runtime/jobs.py` | Retain estimator handles and background jobs. |
-| Discovery | `registry/` | Read registered classes, parameters and capability tags. |
-| Data access | `data/registry.py`, `data/adapters/` | Select and run the pandas, SQL, file or URL adapter. |
+| Protocol | `server.py`, `app.py`, `resources.py` | MCP over stdio and HTTP, schema validation, redaction, response size. |
+| Tools | `tools/` | One function per tool. `tools/catalog.py` holds names, schemas and descriptions. |
+| Core | `core/` | Handles, arguments, calls, results, history and jobs. |
+| Registry | `registry/` | What sktime offers, and where to import it from. |
 
+## How a call runs
 
-A request enters at the MCP protocol layer (`server.py`), is dispatched to a tool
-(`tools/`), which delegates the actual work to the executor (`runtime/executor.py`).
-Data access is resolved by the data source layer (`data/registry.py`) against one of
-the adapters — pandas, SQL, file, or URL.
+1. `server.call_tool` validates the arguments against the schema and runs the tool in a
+   worker thread, so that other requests are still answered.
+2. `core/arguments.py` turns JSON into objects: handles, specs and plain values. It also
+   keeps the same arguments as source code.
+3. `core/calls.py` calls the sktime method or function. All tools that reach sktime use
+   its `run` function.
+4. The result is stored in `core/store.py` under a handle, and described by
+   `core/results.py`.
+5. `core/history.py` records the step as the line of Python a person would have written.
+   `export_code` walks back through these steps.
 
-## Core Components
+Errors and warnings are sktime's. The server adds a hint where it knows more, such as the
+command that installs a missing package.
 
-### 1. Server Layer (`server.py`)
-This layer implements the MCP specification. It defines the tool schemas and dispatches incoming requests to the appropriate internal modules. It also handles JSON serialization/deserialization, ensuring that complex Python types are safely converted for the LLM.
+## Names
 
-### 2. Registry Module (`registry/`)
-The registry module dynamically inspects `sktime`. It uses `sktime.registry.all_estimators` to discover available models and their capabilities (tags). This ensures the server is always in sync with the installed version of `sktime`.
+`registry/namespace.py` walks sktime's public modules once and maps every class and
+function to its shortest import path. `instantiate`, `call_function`,
+`describe_component` and `export_code` all use this map. Objects from the registry come
+from `sktime.registry.all_estimators`.
 
-### 3. Runtime and Handle Registry (`runtime/`)
-The runtime is the heart of the server's statefulness. It maintains two primary registries:
-- **Handle Registry**: A mapping of string identifiers to active Python objects (estimators and datasets).
-- **Job Registry**: Tracks the status and results of background operations.
+`core/craft.py` passes extra names to sktime's `craft`. sktime 1.3 has a parameter for
+this. For older versions the module contains a small replacement.
 
-### 4. Tool Implementation (`tools/`)
-Tools are modularized into functional groups:
-- **Discovery**: Querying the registry.
-- **Data**: Ingesting, inspecting, splitting, formatting, and plotting time series.
-- **Execution**: Instantiating, fitting, predicting, and evaluating.
-- **Persistence**: Saving models and exporting code.
-- **Jobs**: Tracking and cancelling background work.
+## Concurrency
 
-Composition is **not** a separate layer. Pipelines are expressed inside the
-`instantiate` spec string and constructed by sktime's own `craft()`. Compatibility errors can arise during
-construction or later fitting; the server carries no independent proof of pipeline
-compatibility.
+- Calls that collect warnings or draw run one at a time, because Python's warning filters
+  and matplotlib's current figure belong to the whole process.
+- `run_async` runs the same call in a thread pool and returns a job id.
+- Each object has a lock. A second call on an object that is in use is refused at once
+  instead of waiting.
 
-### 5. Data Layer (`data/`)
-Loading is adapter-based. `DataSourceRegistry` selects an adapter from the
-`type` key of the incoming config:
+## Security
 
+The boundary is **the user account that runs the server**, not a sandbox.
 
+- **Transport:** stdio relies on the permissions of the process. HTTP/SSE requires
+  `SKTIME_MCP_HTTP_TOKEN`, except for the `/` health check, unless
+  `SKTIME_MCP_HTTP_INSECURE=true` is set for local tests. Host and origin allow-lists
+  apply as well.
+- **Code:** `instantiate` and `$spec` evaluate Python expressions through sktime's
+  `craft`. `run_command` runs shell commands. `load_model` unpickles files. Only connect
+  clients you trust with this.
+- **Names:** `describe_component` and `call_function` only import public sktime modules,
+  never a module a client names.
+- **Logs and errors:** credentials are masked before anything is logged or returned.
 
-Four adapters ship today: `PandasAdapter`, `SQLAdapter`, `FileAdapter`, and
-`UrlAdapter`.
-
-## Data Flow: The "Handle" Pattern
-
-1. **Instantiation**: The client requests a model (e.g., `ARIMA`) via `instantiate`. The server crafts the object, generates a UUID-based handle, and stores it in the `Handle Registry`.
-2. **Action**: The client calls `fit`, then `predict`, passing the handle. The server retrieves the object from the registry and executes the requested method.
-3. **Response**: The server serializes the result (e.g., forecast values) into JSON and returns it to the client.
-
-A data load uses `load_data_source`, then the executor selects an adapter and
-retains the loaded target and optional exogenous data behind a data handle.
-A forecasting call resolves that data handle plus an estimator handle, invokes the
-sktime method, and returns the serialized result. `predict` also stores the full
-forecast behind a `prediction_handle` for plotting, inspection or saving.
-
-## Concurrency Model
-
-- **Sync tools**: Run on the main event loop. These should be fast, metadata-only operations.
-- **Async tools**: `fit`, `predict`, `evaluate`, and `load_data_source` accept a `run_async` flag. When set, the work is scheduled with `asyncio.create_task`, the task reference is retained by the `JobManager`, and a `job_id` is returned immediately. This keeps a long training run from blocking the server, so the client can keep querying status or metadata.
-- Blocking sktime calls that would otherwise stall the loop are offloaded with `run_in_executor`.
-- Because task references are retained, `cancel_job` can actually cancel in-flight work. Cancellation is cooperative: a step already inside a blocking sktime call completes before the task stops.
-
-## Security Considerations
-
-The execution boundary is **the user account running the server**, not a sandbox.
-
-- **Transport access:** local stdio relies on the client and operating-system process permissions. HTTP/SSE requires `SKTIME_MCP_HTTP_TOKEN`, except for the public `/` health check. Startup without a token fails unless `SKTIME_MCP_HTTP_INSECURE=true` is explicitly enabled for local testing. Protected routes require `Authorization: Bearer <token>`; configured host/origin allowlists also apply.
-- **Description lookup:** `describe_component` resolves registered classes and known qualified aliases without evaluating input or importing client-supplied paths.
-- **Instantiation:** `instantiate` passes caller-supplied specifications to `craft()`, an expression evaluator. It checks that the result is an sktime object, but evaluation occurs before that result check. Restrict this tool to trusted specifications and clients.
-- **Shell access:** `run_command` executes arbitrary shell commands with the process's privileges. Keep it disabled or subject to explicit client approval unless needed.
-- **Input contracts:** tools advertise JSON schemas and perform tool-specific validation. These checks help reject invalid requests but do not provide code isolation.
-- **Filesystem access:** tools operate on paths accessible to the server account. Container isolation depends on its mounts, privileges and configuration. HTTP authentication does not reduce an authorized client's execution privileges.
-
-See the {doc}`../tool-reference` for per-tool behavior and the README for HTTP
-configuration. The broader execution trust boundary is tracked in
+The execution trust boundary is tracked in
 [issue #540](https://github.com/sktime/sktime-mcp/issues/540).

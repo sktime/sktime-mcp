@@ -6,9 +6,10 @@ invisible to unit tests that call the tool functions directly — it only
 appears over the wire — so we lint the schemas instead.
 """
 
-import pytest
+import inspect
 
 from sktime_mcp.server import get_tools
+from sktime_mcp.tools.catalog import TOOLS
 
 # A property is considered typed if it has any of these constraint keywords.
 _TYPE_KEYWORDS = {"type", "enum", "anyOf", "oneOf", "allOf", "const"}
@@ -43,17 +44,17 @@ def test_every_schema_property_declares_a_type():
     )
 
 
-@pytest.mark.parametrize(
-    ("tool_name", "prop", "expected_types"),
-    [
-        ("fit", "fh", ["integer", "array"]),
-        ("predict", "coverage", ["number", "array"]),
-        ("predict", "alpha", ["number", "array"]),
-        ("split_data", "fh", ["integer", "array"]),
-        ("plot_series", "markers", ["string", "array"]),
-    ],
-)
-def test_previously_untyped_properties_are_typed(tool_name, prop, expected_types):
-    tools = {t.name: t for t in get_tools()}
-    prop_schema = tools[tool_name].input_schema["properties"][prop]
-    assert prop_schema["type"] == expected_types
+def test_schemas_match_the_functions():
+    """Every parameter is offered, every offer exists, and required and defaults agree."""
+    for entry in TOOLS.values():
+        parameters = inspect.signature(entry.function).parameters
+        assert list(entry.properties) == list(parameters), entry.name
+        required = [n for n, p in parameters.items() if p.default is p.empty]
+        assert list(entry.required) == required, entry.name
+        for name, schema in entry.properties.items():
+            if "default" in schema:
+                assert schema["default"] == parameters[name].default, (entry.name, name)
+
+
+def test_unknown_arguments_are_refused():
+    assert all(t.input_schema["additionalProperties"] is False for t in get_tools())
