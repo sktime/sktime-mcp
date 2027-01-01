@@ -62,6 +62,17 @@ class TestScitypeExampleRuns:
     def test_forecaster_example_runs(self):
         self._export_and_exec("NaiveForecaster(sp=12)")
 
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            "DirectReductionForecaster(LinearRegression())",
+            "AutoEnsembleForecaster([('a', NaiveForecaster()), "
+            "('b', DirectReductionForecaster(LinearRegression()))])",
+        ],
+    )
+    def test_forecaster_requiring_fh_in_fit_example_runs(self, spec):
+        self._export_and_exec(spec)
+
     def test_transformer_example_runs(self):
         self._export_and_exec("Deseasonalizer()")
 
