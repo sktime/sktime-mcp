@@ -726,12 +726,14 @@ class Executor:
     ) -> str:
         """Store a predict result as a data handle so it can be plotted, saved or scored (F-06).
 
-        Interval/quantile frames get the same flattened columns the JSON
-        response uses; the time index is kept as-is (not stringified) so the
-        handle plots and scores against a test split.
+        Keep the time index and flatten columns as in the JSON response.
+        Retain the original interval and quantile columns for scoring.
         """
         y = predictions.copy()
+        data: dict[str, Any] = {"y": y, "X": None, "validation": {}, "config": {}}
         if isinstance(y, pd.DataFrame) and isinstance(y.columns, pd.MultiIndex):
+            if mode in ("predict_interval", "predict_quantiles"):
+                data["prediction_columns"] = y.columns
             y.columns = ["_".join(map(str, col)) for col in y.columns.values]
 
         cutoff = getattr(instance, "cutoff", None)
@@ -742,7 +744,7 @@ class Executor:
         else:
             columns = [str(y.name) if y.name is not None else "target"]
 
-        metadata: dict[str, Any] = {
+        data["metadata"] = {
             "source": "prediction",
             "estimator_handle": estimator_handle,
             "mode": mode,
@@ -755,10 +757,7 @@ class Executor:
             "frequency": _get_index_frequency_metadata(y.index),
         }
         handle_id = f"data_{uuid.uuid4().hex[:8]}"
-        self._register_data_handle(
-            handle_id,
-            {"y": y, "X": None, "metadata": metadata, "validation": {}, "config": {}},
-        )
+        self._register_data_handle(handle_id, data)
         return handle_id
 
     def summarize_available_handles(self, limit: int = 5) -> dict[str, Any]:
@@ -1600,12 +1599,21 @@ class Executor:
                     kwargs[actual_key] = value
                     del kwargs[k]
                 elif k.endswith("_data_handle") and isinstance(v, str):
-                    if v in self._data_handles:
-                        actual_key = k.replace("_data_handle", "")
-                        kwargs[actual_key] = self._data_handles[v]["y"]
-                        del kwargs[k]
-                    else:
+                    data = self._data_handles.get(v)
+                    if data is None:
                         return {"success": False, "error": f"Unknown data handle: {v}"}
+                    actual_key = k.replace("_data_handle", "")
+                    value = data["y"]
+                    if (
+                        actual_key == "y_pred"
+                        and "prediction_columns" in data
+                        and hasattr(instance, "get_tag")
+                        and instance.get_tag("scitype:y_pred", raise_error=False)
+                        in ("pred_interval", "pred_quantiles")
+                    ):
+                        value = value.set_axis(data["prediction_columns"], axis="columns")
+                    kwargs[actual_key] = value
+                    del kwargs[k]
 
             if method_name in ("fit", "update"):
                 # Native training mutates the estimator just like the fit and update tools.
