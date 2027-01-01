@@ -1539,7 +1539,10 @@ async def call_tool(ctx: ServerRequestContext, params: CallToolRequestParams) ->
         content: list[TextContent | ImageContent] = [TextContent(type="text", text=response_text)]
         if image is not None:
             content.append(image)
-        return CallToolResult(content=content)
+        # Tools report failures as {"success": False, ...}; the MCP spec says
+        # tool errors should set isError so the client and the model see them.
+        failed = isinstance(result, dict) and result.get("success") is False
+        return CallToolResult(content=content, is_error=failed)
     except Exception as e:
         logger.exception(f"Error in tool {name}")
         return _error_result(str(e))
