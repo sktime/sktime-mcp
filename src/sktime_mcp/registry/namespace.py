@@ -193,6 +193,9 @@ def import_line(name: str) -> str | None:
             return f"from {module_name} import {name}"
     for found, cls in sklearn.utils.all_estimators():
         if found == name:
-            public = [p for p in cls.__module__.split(".") if not p.startswith("_")]
-            return f"from {'.'.join(public)} import {name}"
+            parts = cls.__module__.split(".")
+            for end in range(1, len(parts) + 1):
+                module = importlib.import_module(".".join(parts[:end]))
+                if getattr(module, name, None) is cls:
+                    return f"from {module.__name__} import {name}"
     return None

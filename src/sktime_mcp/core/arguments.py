@@ -15,6 +15,7 @@ what ``export_code`` replays.
 """
 
 import ast
+import keyword
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,13 +61,16 @@ def resolve_spec(spec: str, store: HandleStore) -> Resolved:
     from sktime_mcp.core.craft import craft, shorthands
     from sktime_mcp.registry.namespace import spec_namespace
 
+    names = _expression_names(spec)
+    if names is None and not spec.startswith("\n"):
+        # craft only accepts a block of code that starts with a line break.
+        spec = f"\n{spec}"
     words = set(_WORD.findall(spec))
     handles = {w for w in words if w in store}
     namespace = spec_namespace(words - handles)
     namespace.update({name: store.get(name) for name in handles})
     value = craft(spec, namespace)
 
-    names = _expression_names(spec)
     if names is None or names & shorthands():
         # Blocks ending in "return", and shorthands, only work through craft.
         extra = ", ".join(f"{n!r}: {n}" for n in sorted(namespace))
@@ -114,7 +118,11 @@ def resolve_call(
     positional = [resolve(a, store) for a in args or []]
     named = {k: resolve(v, store) for k, v in (kwargs or {}).items()}
     code = [p.source.code for p in positional]
-    code += [f"{k}={p.source.code}" for k, p in named.items()]
+    words = {k: p for k, p in named.items() if k.isidentifier() and not keyword.iskeyword(k)}
+    code += [f"{k}={p.source.code}" for k, p in words.items()]
+    # Names such as "capability:pred_int" can only be passed as **{...}.
+    others = [f"{k!r}: {p.source.code}" for k, p in named.items() if k not in words]
+    code += [f"**{{{', '.join(others)}}}"] if others else []
     source = _joined(", ".join(code), [*positional, *named.values()])
     return [p.value for p in positional], {k: p.value for k, p in named.items()}, source
 

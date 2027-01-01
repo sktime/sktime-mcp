@@ -59,3 +59,20 @@ def test_call_source(store):
     args, kwargs, source = resolve_call(["train", 1], {"sp": "x"}, store)
     assert (args, kwargs) == ([[1, 2], 1], {"sp": "x"})
     assert source.code == "train, 1, sp='x'"
+
+
+@pytest.mark.parametrize("start", ["", "\n"])
+def test_spec_can_be_a_block_that_imports_from_other_libraries(store, start):
+    spec = start + (
+        "from sklearn.linear_model import HuberRegressor\n"
+        "return make_reduction(HuberRegressor(), window_length=3)"
+    )
+    resolved = resolve({"$spec": spec}, store)
+    assert type(resolved.value.estimator).__name__ == "HuberRegressor"
+
+
+def test_keywords_that_are_not_python_names_are_written_as_a_dictionary(store):
+    kwargs = {"deep": True, "capability:pred_int": False, "class": 1}
+    _, named, source = resolve_call([], kwargs, store)
+    assert named == kwargs
+    assert source.code == "deep=True, **{'capability:pred_int': False, 'class': 1}"
