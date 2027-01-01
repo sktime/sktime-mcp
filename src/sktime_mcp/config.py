@@ -63,16 +63,6 @@ class Settings:
         """
         return os.environ.get("SKTIME_MCP_LOG_PATH")
 
-    # -- Data Formatting --
-    @property
-    def auto_format(self) -> bool:
-        """
-        Whether to automatically format time series data upon load.
-        Env Var: SKTIME_MCP_AUTO_FORMAT
-        Default: True
-        """
-        return os.environ.get("SKTIME_MCP_AUTO_FORMAT", "true").lower() == "true"
-
     # -- Job Management --
     @property
     def job_max_age_hours(self) -> int:
@@ -101,16 +91,6 @@ class Settings:
         Default: 50 (minimum: 1)
         """
         return _get_int_env("SKTIME_MCP_MAX_DATA_HANDLES", 50, minimum=1)
-
-    @property
-    def max_horizon(self) -> int:
-        """
-        Maximum forecast horizon (steps) a predict / split_data call may request.
-        Larger horizons are rejected before any work starts (F-24).
-        Env Var: SKTIME_MCP_MAX_HORIZON
-        Default: 10000 (minimum 1; invalid values fall back to the default)
-        """
-        return _get_int_env("SKTIME_MCP_MAX_HORIZON", 10000, minimum=1)
 
     @property
     def max_response_tokens(self) -> int:

@@ -20,14 +20,10 @@ from sktime_mcp.registry.interface import (
     RegistryInterface,
 )
 from sktime_mcp.registry.tag_resolver import TagResolver
-from sktime_mcp.runtime.executor import Executor
-from sktime_mcp.runtime.handles import HandleManager
 
 __all__ = [
     "EstimatorNode",
     "RegistryInterface",
     "TagResolver",
-    "Executor",
-    "HandleManager",
     "__version__",
 ]

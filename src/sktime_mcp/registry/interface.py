@@ -55,7 +55,6 @@ class EstimatorNode:
             "module": self.module,
             "tags": self.tags,
             "parameters": self.parameters,
-            "hyperparameters": self.parameters,  # keep for backward compatibility
             "docstring": (self.docstring[:500] if self.docstring else None),
         }
 
