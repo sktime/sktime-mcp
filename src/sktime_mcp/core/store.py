@@ -157,6 +157,11 @@ class HandleStore:
         with self._guard:
             return list(self._objects)
 
+    def names_of(self, obj: Any) -> list[str]:
+        """All handles of this one object."""
+        with self._guard:
+            return [name for name in self.names() if self._objects[name] is obj]
+
     def created(self, name: str) -> datetime | None:
         """When ``name`` was stored by a tool, or None if it was not."""
         return self._created.get(name)

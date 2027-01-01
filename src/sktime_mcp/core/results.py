@@ -28,6 +28,8 @@ def to_json(value: Any, depth: int = 0) -> Any:
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, np.generic):
+        if isinstance(value, np.longdouble):  # item() would return the same type again
+            return to_json(float(value), depth)
         return to_json(value.item(), depth) if value.dtype.kind in "biufUS" else str(value)
     if value is pd.NaT or value is pd.NA:
         return None
@@ -87,7 +89,7 @@ def preview(obj: Any) -> dict[str, Any]:
 
     if isinstance(obj, np.ndarray):
         if obj.size <= MAX_ITEMS:
-            return {"values": [_cell_list(v) for v in obj.tolist()] if obj.ndim else obj.tolist()}
+            return {"values": _cell_list(obj.tolist())}
         flat = obj.reshape(-1)[:_EDGE_ROWS]
         return {"first_values": [to_json(v, 3) for v in flat.tolist()], "total": int(obj.size)}
     if isinstance(obj, pd.Index):

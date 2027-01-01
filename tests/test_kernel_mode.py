@@ -87,6 +87,8 @@ def test_objects_are_shared_not_copied(kernel):
     _exec("-c", "import pandas as pd\nshared = pd.Series([1.0, 2.0])\nbefore = id(shared)")
     _tool(kernel, "load_data", variable="shared")
     assert _exec("-c", "print(id(shared) == before)").stdout == "True\n"
+    assert _tool(kernel, "load_data", variable="shared", assign_to="y")["handle"] == "y"
+    assert _exec("-c", "print(y is shared)").stdout == "True\n"
 
 
 def test_own_functions_work_in_specs_but_do_not_replace_words(kernel):

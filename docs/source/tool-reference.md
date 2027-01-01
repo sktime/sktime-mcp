@@ -55,6 +55,15 @@ It can use every public sktime name, `np`, `pd`, the names in `sklearn.metrics` 
 ForecastingGridSearchCV(my_model, cv=my_splitter, param_grid={"sp": [1, 12]})
 ```
 
+Some sktime objects wrap an object of another library, or take a function of your own. For
+these, write several lines that import or define it and end in `return`:
+
+```python
+from pyod.models.knn import KNN
+
+return PyODDetector(KNN())
+```
+
 Specs are evaluated by sktime's `craft`, which runs Python expressions. Only use specs
 you trust.
 
