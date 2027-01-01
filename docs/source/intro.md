@@ -34,7 +34,7 @@ If you are new to MCP‑based workflows, start with the **Quick Start** below, t
 
 - **Registry-Driven Discovery:** Find estimators by capability tag and name search against the live `sktime` registry (e.g., "probabilistic forecaster that handles missing data") — reading installed metadata, never recalling it from memory.
 - **Composition via `craft()`:** Build pipelines (Transformer → Forecaster) from a single spec string, constructed by sktime itself. Compatibility errors may surface during construction or fitting.
-- **Data as it is:** Load sktime's datasets and file formats, and parquet files. Nothing is guessed or changed.
+- **Data as it is:** Load sktime's datasets and file formats, parquet files, or variables of a shared kernel. Nothing is guessed or changed.
 - **All of sktime:** Call any method or function of sktime with its own arguments, and use the results in later calls.
 - **Code export:** Turn a session into a plain sktime script.
 
@@ -127,6 +127,7 @@ If the console script is on your system `PATH`:
 | [**Concepts**](concepts.md) | Core concepts, handles, and asynchronous operations. |
 | [**User Guide**](user-guide.md) | Hands-on walkthrough with four worked end-to-end workflows. |
 | [**Tool Reference**](tool-reference.md) | Every MCP tool, its arguments, and what it returns. |
+| [**Kernel Mode**](kernel-mode.md) | Share one Python kernel between the tools and your own code. |
 | [**Architecture**](developer/architecture.md) | High-level system design, data flow, and the trust boundary. |
 | [**Contributing**](developer/contributing.md) | Contributing guidelines, testing, and extending the server. |
 

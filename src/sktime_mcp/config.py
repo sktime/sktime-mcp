@@ -63,6 +63,33 @@ class Settings:
         """
         return os.environ.get("SKTIME_MCP_LOG_PATH")
 
+    # -- Mode --
+    @property
+    def mode(self) -> str:
+        """
+        "standalone" keeps objects in the server. "kernel" shares a Python kernel
+        with other code. Giving a connection file also selects kernel mode.
+        Env Var: SKTIME_MCP_MODE
+        Default: "standalone"
+        """
+        if self.kernel_connection_file:
+            return "kernel"
+        mode = os.environ.get("SKTIME_MCP_MODE", "standalone").strip().lower()
+        if mode not in ("standalone", "kernel"):
+            logger.warning("Invalid SKTIME_MCP_MODE=%r; using 'standalone'.", mode)
+            return "standalone"
+        return mode
+
+    @property
+    def kernel_connection_file(self) -> str | None:
+        """
+        Jupyter connection file of a running kernel to attach to. Without it,
+        kernel mode starts a kernel of its own.
+        Env Var: SKTIME_MCP_KERNEL_CONNECTION_FILE
+        Default: None
+        """
+        return os.environ.get("SKTIME_MCP_KERNEL_CONNECTION_FILE") or None
+
     # -- Job Management --
     @property
     def job_max_age_hours(self) -> int:
