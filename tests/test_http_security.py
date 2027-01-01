@@ -120,3 +120,24 @@ def test_cors_preflight_only_for_allowed_origins(make_client):
     assert allowed.status_code == 200
     assert allowed.headers["access-control-allow-origin"] == origin
     assert "access-control-allow-origin" not in other.headers
+
+
+def test_cors_preflight_allows_mcp_protocol_version(make_client):
+    # MCP clients send mcp-protocol-version on every request after
+    # initialize, so a browser preflight for it must pass.
+    origin = "https://chat.example.com"
+    client = make_client(
+        SKTIME_MCP_HTTP_TOKEN=TOKEN,
+        SKTIME_MCP_HTTP_ALLOWED_ORIGINS=origin,
+    )
+    preflight = {
+        "origin": origin,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization, content-type, mcp-protocol-version",
+    }
+    with client:
+        response = client.options("/messages/", headers=preflight)
+
+    assert response.status_code == 200
+    allowed = response.headers["access-control-allow-headers"].lower()
+    assert "mcp-protocol-version" in allowed

@@ -103,7 +103,8 @@ if settings.http_allowed_origins:
         CORSMiddleware,
         allow_origins=settings.http_allowed_origins,
         allow_methods=["GET", "POST"],
-        allow_headers=["Authorization", "Content-Type"],
+        # MCP clients add mcp-protocol-version after initialize.
+        allow_headers=["Authorization", "Content-Type", "Mcp-Protocol-Version"],
     )
 
 
