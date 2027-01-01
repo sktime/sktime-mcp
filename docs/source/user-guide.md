@@ -19,10 +19,10 @@ Useful links:
 3. What tools are available.
 4. Four worked workflows:
    - discover sktime capabilities,
-   - run and save a retail-style forecast,
-   - clean messy business data,
+   - compare models, forecast and export the code,
+   - work with messy business data,
    - classify time-series sensor traces.
-5. Current limitations and how to use the project well.
+5. Limitations.
 
 
 ## 1. MCP + sktime-mcp
@@ -95,7 +95,7 @@ uvx sktime-mcp
 For optional extras:
 
 ```bash
-uvx --from "sktime-mcp[forecasting,sql,files,mlflow]" sktime-mcp
+uvx --from "sktime-mcp[forecasting,mlflow]" sktime-mcp
 ```
 
 MCP command shape:
@@ -112,7 +112,7 @@ With extras:
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "sktime-mcp[forecasting,sql,files,mlflow]", "sktime-mcp"]
+  "args": ["--from", "sktime-mcp[forecasting,mlflow]", "sktime-mcp"]
 }
 ```
 
@@ -256,7 +256,7 @@ Mount a local directory when the server needs file access:
 }
 ```
 
-Inside the container, use the mounted path, for example `/data/sales.csv`.
+Inside the container, use the mounted path, for example `/data/sales.parquet`.
 
 </details>
 
@@ -429,54 +429,43 @@ After the client is configured, ask:
 Expected tool behavior:
 
 - Call `list_available_data`.
-- Filter to demo datasets.
-- Return names, tasks, and short metadata.
+- Return the names of sktime's datasets, such as `airline` and `arrow_head`, and the
+  options each one takes.
 
-<details>
-<summary>Example output</summary>
-
-```text
-• Available demo datasets through sktime-mcp:
-
-  Forecasting: PBS_dataset, UCR_UEA_dataset, acsf1, airline, electric_devices_segmentation, forecastingdata, fpp3, from_arff_to_dataframe, from_long_to_dataframe, from_tsfile, from_tsfile_to_dataframe, from_ucr_tsv_to_dataframe, gun_point_segmentation, hierarchical_sales_toydata, japanese_vowels, longley, lynx, m5, macroeconomic, osuleaf, plaid, shampoo_sales, solar, tecator, tsf_to_dataframe, unit_test, unit_test_tsf, uschange
-
-  Classification: arrow_head, basic_motions, gunpoint, italy_power_demand
-
-  Regression: covid_3month
-
-  Total: 33 demo datasets.
-```
-
-</details>
 
 
 ## 3. Tool Options
 
-The server registers **26 tools**. The table below groups them by intent; the
-{doc}`tool-reference` documents every argument and return value.
+The server offers **21 tools**. The table groups them by need, and the
+{doc}`tool-reference` documents every argument.
 
-| Need | Tool options | Rough explanation |
+| Need | Tools | What they do |
 | --- | --- | --- |
-| Discover what sktime can do | `list_available_data`, `query_registry`, `describe_component` | Find demo data, estimators, tags, and component details. |
-| Bring data into the session | `load_data_source`, `inspect_data`, `transform_data`, `split_data`, `save_data` | Load files, inline data, SQL, or URLs into handles; inspect, clean, split, and persist them. |
-| Build and run models | `instantiate`, `fit`, `predict`, `update`, `get_fitted_params`, `call_method` | Create sktime estimators or pipelines, fit them, forecast, update, or call native methods. |
-| Evaluate and reproduce | `evaluate`, `export_code`, `save_model`, `load_model` | Cross-validate, generate Python code, and persist fitted models. |
-| Visualize | `plot_series` | Plot one or more series to a PNG/SVG/WebP file, or inline as an image. |
-| Manage runtime state | `list_handles`, `release_handle`, `release_data_handle`, `list_jobs`, `check_job_status`, `cancel_job` | See what is in memory, clean it up, and track async work. |
-| Repair the environment | `run_command` | Runs an arbitrary shell command — see the warning below. |
+| Discover what sktime can do | `query_registry`, `describe_component`, `list_available_data` | Find estimators, functions, tags and datasets, and read their documentation. |
+| Bring data into the session | `load_data`, `inspect_data`, `save_data` | Load datasets and files without changing them, look at them, and save results. |
+| Build and run models | `instantiate`, `call_method`, `call_function`, `get_fitted_params` | Create any sktime object, and call any of its methods or any sktime function. |
+| Evaluate and reproduce | `evaluate`, `export_code`, `save_model`, `load_model` | Cross-validate, export the session as a script, and keep fitted models. |
+| Visualize | `plot` | Draw with sktime's plotting functions. |
+| Manage state | `list_handles`, `release_handle`, `list_jobs`, `check_job_status`, `cancel_job` | See what is in memory, free it, and follow background work. |
+| Repair the environment | `run_command` | Runs any shell command, see the warning below. |
 
-The practical mental model is simple: prompts create tool calls, tool calls create handles, and handles let later prompts continue the workflow.
+Tool calls create objects under names, called handles, and later calls use those names.
+
+### Preparing your own data
+
+`load_data` reads parquet files, sktime's own file formats and sktime's datasets. It does
+not read CSV, Excel, SQL or URLs, and it does not clean anything. Ask your assistant to
+prepare the data in Python first, with the time in the index, and to save it with
+`to_parquet`. It then loads that file and passes the frequency, such as `freq="MS"`,
+because parquet does not store it. See [`load_data`](tool-reference.md) for the rules.
 
 ### Running work in the background
 
-`fit`, `predict`, `evaluate`, and `load_data_source` each accept a **`run_async`**
-flag. Set it and the call returns a `job_id` immediately instead of a result, which
-you then track with `check_job_status`, `list_jobs`, and `cancel_job`. There are no
-separate `*_async` tools. Ask for it in plain language — *"train that in the
-background"* — and the assistant sets the flag.
+`call_method`, `call_function`, `evaluate`, and `load_data` accept **`run_async`**. The
+call then returns a `job_id` at once, which the assistant follows with
+`check_job_status`. Ask for it in plain language: *"train that in the background"*.
 
-Nothing notifies you when a job completes; the assistant has to check. Ask if you
-want to know.
+Nothing notifies you when a job completes. Ask if you want to know.
 
 ### A note on `run_command`
 
@@ -486,7 +475,7 @@ account running the server, and it is not sandboxed. It exists so the assistant
 can install an optional dependency an estimator turned out to need.
 
 Most MCP clients let you allow or deny tools individually. Keep this one on
-ask-every-time — or disable it — unless you want the assistant installing packages
+ask-every-time, or disable it, unless you want the assistant installing packages
 and inspecting your filesystem. Running the server in Docker (Option D above)
 limits it to the container.
 ```
@@ -494,395 +483,144 @@ limits it to the container.
 
 ## 4. Worked Examples
 
-These examples are written as prompts you can paste into an MCP client. Each starts
-with a real-world motivation, shows the likely tool path, and includes output
-captured from a real session so you can see what to expect.
-
-Output is illustrative, not a guarantee — estimator versions, data, and the
-assistant's model choices all vary between runs.
+Each example has a prompt for your client, and the tool calls that answer it. The numbers
+come from a real run with sktime 1.3. They can differ with other versions.
 
 
-### Example 1: Discover sktime Coverage
+### Example 1: Discover sktime
 
-**Motivation**
-
-A data scientist is starting a time-series project and needs to know what `sktime` can handle before choosing an approach.
-
-**Prompt**
-
-> Use sktime-mcp to discover what sktime can do.
->
-> - List available demo datasets by task.
-> - Query forecasters, classifiers, regressors, transformers, detectors, splitters, and metrics.
-> - For forecasting, identify models that support prediction intervals, multivariate targets, and missing-data handling.
-> - Describe `NaiveForecaster`, `ThetaForecaster`, `ARIMA`, `TimeSeriesForestClassifier`, `MiniRocket`, `SlidingWindowSplitter`, and one detector.
-> - Summarize which sktime tasks are best supported for actual execution through sktime-mcp today.
-
-**Expected tool behavior**
-
-`list_available_data` -> `query_registry` -> `describe_component`
-
-**Expected outcome**
-
-A map of available sktime tasks, useful estimators, and capability tags. The important point is that the assistant reads installed registry metadata instead of relying on memory.
-
-<details>
-<summary>Example output</summary>
+> Which sktime forecasters give prediction intervals and handle missing values? Explain
+> how `ThetaForecaster` is used.
 
 ```text
-• Demo Data
-
-  Forecasting demos: PBS_dataset, UCR_UEA_dataset, acsf1, airline, electric_devices_segmentation, forecastingdata, fpp3, from_arff_to_dataframe,
-  from_long_to_dataframe, from_tsfile, from_tsfile_to_dataframe, from_ucr_tsv_to_dataframe, gun_point_segmentation, hierarchical_sales_toydata, japanese_vowels,
-  longley, lynx, m5, macroeconomic, osuleaf, plaid, shampoo_sales, solar, tecator, tsf_to_dataframe, unit_test, unit_test_tsf, uschange.
-
-  Classification demos: arrow_head, basic_motions, gunpoint, italy_power_demand.
-
-  Regression demos: covid_3month.
-
-  Registry Coverage
-
-  - Forecasters: 144, examples include ARIMA, AutoARIMA, AutoETS, NaiveForecaster, ThetaForecaster.
-  - Classifiers: 77, examples include Arsenal, BOSSEnsemble, BaggingClassifier, TimeSeriesForestClassifier.
-  - Regressors: 30, examples include DummyRegressor, KNeighborsTimeSeriesRegressor, CNNRegressor.
-  - Transformers: 150, examples include BoxCoxTransformer, Catch22, MiniRocket.
-  - Detectors: 28, examples include BinarySegmentation, CAPA, CROPS, HampelDetector.
-  - Splitters: 15, examples include CutoffSplitter, ExpandingWindowSplitter, SlidingWindowSplitter.
-  - Metrics: 39, examples include CRPS, EmpiricalCoverage, AUCalibration, GeometricMeanAbsoluteError.
-
-  Forecasting Capabilities
-
-  - Prediction intervals: 71 forecasters, including ARIMA, AutoARIMA, AutoETS, NaiveForecaster, ThetaForecaster, BaggingForecaster.
-  - Multivariate targets: 43 forecasters, including AutoTS, BaggingForecaster, ColumnEnsembleForecaster, DynamicFactor.
-  - Missing-data handling: 28 forecasters, including ARIMA, AutoARIMA, AutoETS, NaiveForecaster, BaggingForecaster, DynamicFactor.
-  - All three together: 7 forecasters, including BaggingForecaster, DynamicFactor, FhPlexForecaster, ForecastX, ForecastingPipeline, Permute,
-    TransformedTargetForecaster.
-
-  Component Notes
-
-  - NaiveForecaster: simple baseline forecaster with strategy, sp, and window_length; supports prediction intervals and missing values.
-  - ThetaForecaster: theta-method forecaster with optional deseasonalization; supports prediction intervals but not missing values.
-  - ARIMA: pmdarima-backed (S)ARIMA(X) forecaster; supports exogenous variables, prediction intervals, and missing values.
-  - TimeSeriesForestClassifier: interval-based ensemble classifier using random intervals and tree ensembles; supports probability prediction and feature
-    importance.
-
-  - MiniRocket: convolutional feature transformer for univariate time series; fast feature extraction, no missing-value support.
-  - SlidingWindowSplitter: temporal splitter with window_length, fh, step_length, and optional initial_window.
-  - CAPA: collective and point anomaly detector; unsupervised segmentation/anomaly detection, supports multivariate data but not missing values.
-
-  Tools Used
-
-  I used list_available_data, query_registry, and describe_component.
-
-  Execution is strongest for forecasting: the MCP has direct support for loading/formatting/splitting data, instantiating forecasters, fitting, predicting,
-  prediction intervals, and evaluation. Classifiers, regressors, transformers, detectors, splitters, and metrics are well covered for discovery and component
-  inspection; actual execution is possible mainly through generic instantiation plus call_method, but it is less streamlined than forecasting.
+query_registry(task="forecaster",
+               tags={"capability:pred_int": true, "capability:missing_values": true})
+describe_component(name="ThetaForecaster")
+describe_component(name="ThetaForecaster", method="predict_interval")
+query_registry(task="function", query="split")
 ```
 
-</details>
+The answer comes from the installed sktime, not from the assistant's memory.
 
 
-### Example 2: Retail Forecasting and Saving Results
+### Example 2: Compare and Forecast
 
-**Motivation**
-
-A retail analyst wants a quick demand forecast for the next planning cycle. The goal is not just a chat answer; the forecast must be saved so it can be shared with a planning spreadsheet or another workflow.
-
-**Prompt**
-
-> Run a retail-style forecasting experiment using the airline demo dataset as a stand-in for monthly demand.
->
-> - Compare a simple seasonal baseline with a stronger seasonal or probabilistic forecaster.
-> - Forecast the next 12 months.
-> - Request prediction intervals or quantiles where supported.
-> - Evaluate at least one model with cross-validation.
-> - Explain the result in business language.
-> - Save the forecast table to `outputs/airline_forecast.csv`.
-> - Export reproducible Python code for the selected model.
-
-**Expected tool behavior**
-
-`list_available_data` -> `describe_component` -> `instantiate` -> `fit` -> `predict` -> `evaluate` -> `get_fitted_params` -> `export_code`
-
-For persistence, use the most appropriate route:
-
-- Use `save_data` when the result is held as a data handle.
-- If the forecast is returned as a table in the tool response, write it to `outputs/airline_forecast.csv` from the client or exported code.
-- Use `export_code` so the saving step can be reproduced outside the MCP session.
-
-<details>
-<summary>Example output</summary>
+> Compare a seasonal naive forecast with the theta method on the airline data, then
+> forecast the next 12 months with 90% intervals. Plot it, save the forecast and give me
+> the code.
 
 ```text
-• Done. I inspected available demo data and used the forecasting demo dataset airline.
-
-  Models chosen:
-
-  - Baseline: NaiveForecaster(strategy='last', sp=12)
-  - Stronger model: AutoETS(auto=True, sp=12, n_jobs=1)
-
-  Forecasts
-
-   Month       Naive    AutoETS    AutoETS 90% PI    AutoETS 95% PI
-  ━━━━━━━━━  ━━━━━━━━  ━━━━━━━━━  ━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━━
-   1961-01    417.00     442.77     418.00-470.43     413.17-474.04
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-02    391.00     435.90     404.72-468.47     398.18-475.82
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-03    419.00     498.82     457.78-542.66     451.78-548.62
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-04    461.00     485.95     445.28-535.36     433.75-543.68
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-05    472.00     487.55     439.72-541.89     434.29-555.12
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-06    535.00     554.06     496.46-621.56     485.13-637.07
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-07    622.00     617.47     549.37-700.07     538.26-711.66
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-08    606.00     614.17     540.51-696.73     528.44-716.53
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-09    508.00     534.26     466.85-611.12     456.07-621.06
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-10    461.00     467.01     404.98-533.96     394.80-549.70
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-11    390.00     406.25     350.70-463.31     342.13-478.66
-  ─────────  ────────  ─────────  ────────────────  ────────────────
-   1961-12    432.00     457.38     395.24-527.61     382.99-540.75
-
-  Both models also produced prediction intervals; I showed the stronger model’s intervals above.
-
-  Cross-Validation
-
-  3-fold CV on airline, metric: Mean Absolute Percentage Error.
-
-   Model              Mean MAPE    Fit Time Mean
-  ━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━  ━━━━━━━━━━━━━━━
-   NaiveForecaster       0.0838           0.006s
-  ─────────────────  ───────────  ───────────────
-   AutoETS               0.0255           1.593s
-
-  Plain English: the seasonal naive model is extremely fast and reasonable as a baseline, but it mostly repeats last year’s seasonal pattern. AutoETS is much
-  more accurate in CV, with about one-third of the baseline MAPE, and gives smoother seasonal forecasts with calibrated intervals. It is slower to fit, but still
-  fast enough here.
-
-  Fitted Parameters
-
-  Naive:
-
-  sp = 12
-  window_length = 144
-
-  AutoETS:
-
-  aic  = 1080.9799
-  aicc = 1086.4519
-  bic  = 1134.4365
-  hqic = 1102.7016
-
-  Best Model Code
-
-  from sktime.registry import craft
-  from sktime.datasets import load_airline
-
-  best_model = craft("AutoETS(auto=True, sp=12, n_jobs=1)")
-
-  y = load_airline()
-  best_model.fit(y)
-
-  fh = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-  predictions = best_model.predict(fh=fh)
-  intervals = best_model.predict_interval(fh=fh, coverage=[0.9, 0.95])
-
-  print(predictions)
-  print(intervals)
+load_data(dataset="airline", assign_to="y")
+instantiate(spec="NaiveForecaster(sp=12)", assign_to="naive")
+instantiate(spec="ThetaForecaster(sp=12)", assign_to="theta")
+instantiate(spec="ExpandingWindowSplitter(fh=range(1, 13), initial_window=108, step_length=12)",
+            assign_to="cv")
+evaluate(estimator="naive", y="y", cv="cv", scoring="MeanAbsolutePercentageError()")
+evaluate(estimator="theta", y="y", cv="cv", scoring="MeanAbsolutePercentageError()")
 ```
 
-</details>
+The mean error over the three folds is 8.1% for the naive forecast and 6.4% for theta.
+
+```text
+call_method(handle="theta", method="fit", args=["y"],
+            kwargs={"fh": {"$spec": "ForecastingHorizon(range(1, 13))"}})
+call_method(handle="theta", method="predict", assign_to="forecast")
+call_method(handle="theta", method="predict_interval", kwargs={"coverage": 0.9},
+            assign_to="interval")
+plot(args=["y", "forecast"],
+     kwargs={"labels": ["sales", "forecast"], "pred_interval": "interval"})
+save_data(handle="forecast", path="outputs/airline_forecast.csv", format="csv")
+export_code(handle="forecast")
+```
+
+The exported script contains only the steps the forecast needs:
+
+```python
+from sktime.datasets import load_airline
+from sktime.forecasting.base import ForecastingHorizon
+from sktime.forecasting.theta import ThetaForecaster
+
+y = load_airline()
+theta = ThetaForecaster(sp=12)
+theta.fit(y, fh=ForecastingHorizon(range(1, 13)))
+forecast = theta.predict()
+```
 
 
 ### Example 3: Messy Business Data
 
-**Motivation**
+> `sales.csv` has monthly revenue with a duplicate month, a missing month and a missing
+> value. Clean it, hold out the last 2 months and forecast them.
 
-A sales operations team has monthly revenue data exported from a business system. The time index is not perfect: there is a duplicate month, a missing month, and a missing revenue value.
+Cleaning is a decision about your data, so it happens in Python, where you can see it:
 
-**Prompt**
+```python
+import pandas as pd
 
-> Create or load an inline monthly sales time series with `date`, `revenue`, `promo_spend`, and `region`.
->
-> Include:
->
-> - one duplicate date,
-> - one missing month,
-> - one missing revenue value.
->
-> Then use sktime-mcp to:
->
-> - load the data with `date` as the time column and `revenue` as the target,
-> - inspect it,
-> - clean and format it,
-> - inspect it again,
-> - split the final 6 months as test data,
-> - fit a forecaster on the train handle,
-> - forecast the test horizon,
-> - save the cleaned data to `/tmp/sktime_mcp_clean_sales.csv`,
-> - explain the handles that were created and released.
-
-**Expected tool behavior**
-
-`load_data_source` -> `inspect_data` -> `transform_data` -> `save_data` -> `split_data` -> `instantiate` -> `fit` -> `predict` -> `release_data_handle` -> `release_handle`
-
-**Expected outcome**
-
-A cleaned time-series handle, a saved CSV file, train/test handles, forecast values for the holdout window, and a clear explanation of state cleanup.
-
-```{note}
-The captured session below is a historical transcript from before the current
-loader and handle fixes. Current main accepts duplicate timestamps for formatting,
-normalizes supported calendar indexes, and preserves the original handle when
-`transform_data` creates a new one. Its old duplicate-load, month-start and
-superseded-handle failures are retained below as historical output, not expected
-current behavior. Inspect the current data and `changes_applied` before modelling.
-
+sales = pd.read_csv("sales.csv", parse_dates=["date"]).set_index("date").sort_index()
+sales = sales[~sales.index.duplicated()].asfreq("MS")  # the missing month becomes NaN
+sales.to_parquet("sales.parquet")
 ```
-
-<details>
-<summary>Example output</summary>
 
 ```text
-• Completed, with one MCP limitation: the exact inline dataset containing a duplicate date was submitted first, but load_data_source rejected it before creating
-  a handle:
-
-  Duplicate time indices found: 1 duplicates
-
-  To continue the experiment, I loaded the same dataset with the duplicate row removed; the missing month and missing revenue value were still present and were
-  cleaned by the MCP loader/formatter.
-
-  Loaded/cleaned data:
-
-  - Date range: 2023-01-01 to 2024-06-01
-  - Frequency: monthly, <MonthBegin>
-  - Rows after cleaning: 18
-  - Target: revenue
-  - Exogenous columns retained: promo_spend, region
-  - Missing target values after cleaning: 0
-  - Saved CSV: /tmp/sktime_mcp_clean_sales.csv
-
-  Split:
-
-  - Train handle: data_ac691310, 12 months through 2023-12-01
-  - Test handle: data_c0f25f37, final 6 months
-
-  Modeling:
-
-  - Tried NaiveForecaster(strategy='last', sp=12), fitted successfully, but prediction failed due an sktime/pandas month-start frequency issue: <MonthBegin> is
-    not supported as period frequency.
-
-  - Used replacement model: PolynomialTrendForecaster(degree=1)
-
-  Forecast for test horizon:
-
-  2024-01-01    165231.29
-  2024-02-01    168917.92
-  2024-03-01    172366.69
-  2024-04-01    176053.32
-  2024-05-01    179621.02
-  2024-06-01    183307.65
-
-  Handle lifecycle:
-
-  - Failed duplicate-date load: no handle created.
-  - data_ab48856a: loaded/inspected data handle; release later returned “not found”, likely superseded internally after transform.
-  - data_47afaf61: cleaned/formatted handle; saved to CSV; released successfully.
-  - data_ac691310: train split handle; released successfully.
-  - data_c0f25f37: test split handle; released successfully.
-  - est_426598d944cf: seasonal naive model; fitted but prediction failed; released successfully.
-  - est_3b59fe5fe7fe: trend model; fitted and forecasted; released successfully.
-
+load_data(path="/data/sales.parquet", columns="revenue", freq="MS", assign_to="revenue")
+call_function(function="temporal_train_test_split", args=["revenue"],
+              kwargs={"test_size": 2}, assign_to=["train", "test"])
+instantiate(spec="Imputer('linear') * NaiveForecaster(strategy='drift')", assign_to="model")
+call_method(handle="model", method="fit", args=["train"], kwargs={"fh": [1, 2]})
+call_method(handle="model", method="predict", assign_to="forecast")
 ```
 
-</details>
-
-
-### Example 4: Time-Series Classification
-
-**Motivation**
-
-A quality-monitoring team has sensor traces from a production process. Each trace needs a label, not a future forecast. This shows that `sktime-mcp` is not only a forecasting interface.
-
-**Prompt**
-
-> Use a time-series classification demo dataset such as `gunpoint` or `arrow_head`.
->
-> - Query suitable classifiers.
-> - Try `TimeSeriesForestClassifier` or `KNeighborsTimeSeriesClassifier`.
-> - Fit the classifier on the demo dataset.
-> - Predict labels and probabilities if supported.
-> - Summarize the output shape and any limitations.
-
-**Expected tool behavior**
-
-`list_available_data` -> `query_registry` -> `instantiate` -> `fit` -> `predict` -> `get_fitted_params`
-
-**Expected outcome**
-
-A small classification workflow that demonstrates broader `sktime` coverage. Forecasting remains the smoothest path today, but discovery and generic execution are useful beyond forecasting.
-
-<details>
-<summary>Example output</summary>
+Had the duplicate or the gap still been there, `load_data` would have failed with:
 
 ```text
-• Used gunpoint with TimeSeriesForestClassifier(n_estimators=10, random_state=0).
-
-  Registry check: TimeSeriesForestClassifier is a classifier and supports predict_proba.
-
-  Fit/predict result:
-
-  - Fitted on demo X_dataset="gunpoint", y_dataset="gunpoint"
-  - Learned classes: ["1", "2"]
-  - predict(X) returned 200 labels, so shape is (200,)
-  - predict_proba(X) is supported and returned 200 rows with 2 class probabilities, so shape is (200, 2)
-
-  The probability columns correspond to the learned class order ["1", "2"].
+freq='MS' does not fit the time index: Inferred frequency None from passed values does not
+conform to passed frequency MS. Nothing was changed. Give the frequency the timestamps
+follow, or fill the gaps before saving.
 ```
 
-</details>
+Filling the missing values is part of the model here, so it is also part of the exported
+code.
 
 
-## 5. Current Limitations
+### Example 4: Classify Sensor Traces
 
-These limitations matter before building expectations around the tool.
+> Train a time series forest on the gunpoint data and tell me how well it does on the
+> test set.
 
-- The local stdio setup has no built-in auth layer. Treat it as a local trusted tool, and control access through the client, environment, and filesystem permissions.
-- Handles live in memory. Save data, save models, or export code before restarting the server.
-- File paths are resolved where the server runs. With Docker, mount files into the container and use container paths.
-- Optional estimators may need additional packages. Check `dependencies_available`, `missing_dependencies` and `install_hint` in `describe_component` before instantiation.
-- Forecasting workflows are the most polished. Classification, detection, splitters, metrics, and other scitypes are reachable, but may need `call_method` or more explicit prompts.
-- `predict` returns a `prediction_handle` containing the full forecast as well as the serialized result. Use it with `inspect_data`, `plot_series` or `save_data`; release it when finished. Handles remain in memory only for the current server process.
-- `evaluate` accepts a demo dataset or a live data handle for expanding-window forecasting CV. It supports `fh` and `step_length`, subject to the configured horizon cap and available series length. It does not provide automatic multi-model ranking.
+```text
+load_data(dataset="gunpoint", assign_to=["X_train", "y_train"],
+          options={"split": "train", "return_type": "numpy3d"})
+load_data(dataset="gunpoint", assign_to=["X_test", "y_test"],
+          options={"split": "test", "return_type": "numpy3d"})
+instantiate(spec="TimeSeriesForestClassifier(n_estimators=10, random_state=0)",
+            assign_to="classifier")
+call_method(handle="classifier", method="fit", args=["X_train", "y_train"])
+call_method(handle="classifier", method="predict_proba", args=["X_test"])
+call_method(handle="classifier", method="score", args=["X_test", "y_test"])
+```
+
+The accuracy on the 150 test traces is 0.92. Regressors, clusterers, detectors, aligners
+and transformers work the same way: create the object, then call its methods.
+
+
+## 5. Limitations
+
+- The server does what sktime does. Where sktime has a gap or a bug, the tools have it too.
+- Local stdio has no authentication. Access follows the client, the environment and file
+  permissions.
+- Handles live in memory. Save data and models, or export the code, before you stop the
+  server.
+- Paths are those of the machine the server runs on. With Docker, mount your files.
+- Some estimators need more packages. `describe_component` lists what is missing.
 
 
 ## 6. Wrap-Up
-
-Use `sktime-mcp` when the task needs real `sktime` metadata or execution, not just a code suggestion.
-
-Best current uses:
-
-- discover estimators, datasets, tags, and capabilities;
-- load, inspect, clean, split, and save time-series data;
-- fit forecasters and produce forecasts;
-- cross-validate forecasters on demo data or live data handles;
-- export reproducible Python code;
-- save fitted models and important data artifacts.
 
 A good workflow is:
 
 1. Ask the assistant to inspect what is available.
 2. Ask for a model choice with reasons.
-3. Fit and forecast through tool calls.
-4. Save the forecast or cleaned data.
-5. Export code before moving out of the MCP session.
-
-The main takeaway: MCP turns the assistant from a code generator into a tool-using interface. `sktime-mcp` makes that interface practical for time-series workflows in `sktime`.
-
-
+3. Fit, evaluate and forecast through tool calls.
+4. Save the forecast.
+5. Export the code, so that the result can be reproduced without the server.

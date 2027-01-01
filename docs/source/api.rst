@@ -21,7 +21,7 @@ Server
 Tools
 -----
 
-.. automodule:: sktime_mcp.tools
+.. automodule:: sktime_mcp.tools.catalog
    :members:
    :undoc-members:
    :show-inheritance:
@@ -37,33 +37,38 @@ re-exports them for convenience.
    :undoc-members:
    :show-inheritance:
 
+.. automodule:: sktime_mcp.registry.namespace
+   :members:
+
 .. automodule:: sktime_mcp.registry.tag_resolver
    :members:
    :undoc-members:
    :show-inheritance:
 
-Runtime
--------
-
-.. automodule:: sktime_mcp.runtime.executor
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. automodule:: sktime_mcp.runtime.handles
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. automodule:: sktime_mcp.runtime.jobs
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-Data
+Core
 ----
 
-.. automodule:: sktime_mcp.data
+.. automodule:: sktime_mcp.core.store
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sktime_mcp.core.arguments
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sktime_mcp.core.calls
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sktime_mcp.core.history
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sktime_mcp.core.jobs
    :members:
    :undoc-members:
    :show-inheritance:

@@ -1,509 +1,254 @@
-# MCP Tool Reference
+# Tool Reference
 
-Complete reference for every tool the `sktime-mcp` server exposes to an MCP client.
-The server currently registers **26 tools**.
+The server offers 21 tools. Each one is a thin layer over sktime: arguments go to
+sktime under sktime's own names, and results, warnings and errors come back from
+sktime unchanged. What sktime cannot do, the server cannot do either.
 
-You normally do not call these by hand — the assistant selects them from your
-natural-language request. This page exists so you can see exactly what the
-assistant has available, what each argument means, and what comes back.
+For worked examples, see the {doc}`user-guide`.
 
-For the Python API of the package itself (classes, modules), see the
-{doc}`api` page instead.
+| Need | Tools |
+| :--- | :--- |
+| Discover | `query_registry`, `describe_component`, `list_available_data` |
+| Build and run | `instantiate`, `call_method`, `call_function`, `get_fitted_params`, `evaluate` |
+| Data | `load_data`, `inspect_data`, `save_data` |
+| Output | `plot`, `export_code`, `save_model`, `load_model` |
+| Handles | `list_handles`, `release_handle` |
+| Background jobs | `check_job_status`, `list_jobs`, `cancel_job` |
+| System | `run_command` |
 
----
+## Handles
 
-## Conventions
+Everything a tool creates is stored under a name, its **handle**: models, data,
+splitters, metrics, horizons and results. Pass `assign_to` to choose the name, as in
+`assign_to="y_train"`. Otherwise one is generated, such as `est_1a2b3c4d`. A name that
+exists is replaced, as in Python.
 
-### Handles
+`assign_to` takes a list of names to unpack a tuple:
+`assign_to=["train", "test"]` is `train, test = ...`. Without it, each part of a tuple
+gets its own generated handle.
 
-Most tools return or accept a **handle** — a string ID naming an object the
-server holds in memory.
+Plain numbers and strings are returned directly and get a handle only if you name them.
 
-| Prefix | Created by | Refers to |
-| :--- | :--- | :--- |
-| `est_…` | `instantiate`, `load_model` | An estimator or pipeline |
-| `data_…` | `load_data_source`, `split_data`, `transform_data` | A time series (target `y` plus any exogenous `X`) |
+## Arguments
 
-Handles live in the server process and are lost when it restarts. Use
-`save_data`, `save_model`, or `export_code` to persist anything you need to keep,
-and `release_handle` / `release_data_handle` to free memory.
+`args` and `kwargs` of `call_method`, `call_function`, `evaluate` and `plot` take JSON.
+To pass anything that JSON cannot express, use these forms:
 
-(run-async)=
-### Asynchronous execution: the `run_async` flag
+| Form | Meaning |
+| :--- | :--- |
+| `"y_train"` | The stored object, if a handle has this name. Otherwise the text itself. |
+| `{"$handle": "y_train"}` | The stored object. Fails if there is none. |
+| `{"$spec": "ForecastingHorizon([1, 2, 3])"}` | An object built on the spot. |
+| `{"$value": "y_train"}` | The text `y_train`, even if a handle has this name. |
 
-Long-running work is made asynchronous by passing **`run_async: true`** to the
-tool itself. There are no separate `*_async` tools.
+Inside lists and objects, a plain string always stays text, so
+`labels=["train", "test"]` works next to handles called `train` and `test`. Use
+`{"$handle": ...}` there to mean a handle.
 
-Exactly four tools accept the flag:
+## Specs
 
-- `fit`
-- `predict`
-- `evaluate`
-- `load_data_source`
-
-Behaviour:
-
-| `run_async` | Returns | Use when |
-| :--- | :--- | :--- |
-| `false` *(default)* | The real result — a handle, predictions, scores | The call is quick |
-| `true` | `{"success": true, "job_id": "..."}` immediately | Training or loading is slow |
-
-When you pass `run_async: true`, the work is scheduled on the server's event loop
-and you get a `job_id` back straight away. A missing estimator handle is rejected
-before any job is created, and calling a tool function with `run_async=True` from
-plain synchronous Python (no running event loop) returns a structured error instead
-of a job; use `run_async=False` there. Track a job with the job tools:
+A spec is the Python expression that creates an object, as you would write it in code.
+It can use every public sktime name, `np`, `pd`, the names in `sklearn.metrics` and
+`sklearn.model_selection`, and your own handles:
 
 ```text
-fit(run_async=true)  ->  job_id
-        |
-        +-- check_job_status(job_id)   poll status and progress
-        +-- list_jobs()                see everything in flight
-        +-- cancel_job(job_id)         stop it
+ForecastingGridSearchCV(my_model, cv=my_splitter, param_grid={"sp": [1, 12]})
 ```
 
-```{note}
-There is **no push notification** when a job finishes. The client must poll
-`check_job_status` to find out. An assistant will typically do this for you when
-you ask "is it done yet?", but nothing arrives unprompted.
-```
+Specs are evaluated by sktime's `craft`, which runs Python expressions. Only use specs
+you trust.
 
-Results are retrieved through `check_job_status` once `status` is `completed`.
-
----
-
-## Discovery
+## Discover
 
 ### `query_registry`
 
-Discover sktime estimators, metrics, or capability tags.
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `task` | string | — | — | Filter by scitype: `forecaster`, `classifier`, `regressor`, `transformer`, `clusterer`, `detector`, `splitter`, `metric`, `param_est`, `aligner`, `network`. Set to `tag`/`tags` to list available tags instead. |
-| `tags` | object | — | — | Filter by capability tags, e.g. `{"capability:pred_int": true}`. Ignored when `task="tag"`. |
-| `query` | string | — | — | Case-insensitive substring search over name and description. Combines with `task` and `tags`. |
-| `limit` | integer | — | `50` | Maximum results. |
-| `offset` | integer | — | `0` | Skip this many results (pagination). |
-
-Commonly useful tags: `capability:pred_int` (prediction intervals),
-`capability:multivariate`, `capability:missing_values`, `requires-fh-in-fit`.
+| Argument | Meaning |
+| :--- | :--- |
+| `task` | Type of object: `forecaster`, `classifier`, `regressor`, `transformer`, `clusterer`, `detector`, `splitter`, `metric`, `param_est`, `aligner`, `dataset` and others. `tag` lists the capability tags, `function` lists sktime's public functions, and `class` lists public classes outside the registry, such as `ForecastingHorizon`. |
+| `tags` | Tag values to match, for example `{"capability:pred_int": true}`. A list matches any of its values. |
+| `query` | Text to find in names and descriptions. |
+| `limit`, `offset` | Paging. The response has `total` and `has_more`. |
 
 ### `describe_component`
 
-Detailed information about registered sktime components — estimators,
-splitters, metrics and transformers. Names and canonical or already-loaded
-qualified aliases are resolved from the registry, without evaluating the input
-or importing a client-supplied module.
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `name` | string | ✅ | Class name, e.g. `ARIMA`, `SlidingWindowSplitter`, `MeanAbsolutePercentageError`. |
-
-The response includes `dependencies_available`, `missing_dependencies` and
-`install_hint`, alongside parameters, tags and the docstring. Availability reflects
-the current server environment and package requirements, not model accuracy or a
-guarantee that every workflow will run.
+Describes a class, a function or a handle: signature, parameters, tags, full
+documentation, import line, missing packages, and all public methods with their
+signatures. Pass `method` for the documentation of one method, for example
+`name="NaiveForecaster", method="predict_interval"`.
 
 ### `list_available_data`
 
-Lists demo datasets and active user-loaded data handles in one response.
+Lists sktime's dataset loaders with the options each one takes, its dataset classes, and
+the data handles in memory. `is_demo=true` gives only datasets and `is_demo=false` only
+handles. No dataset is loaded for this.
 
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `is_demo` | boolean | — | `true` = demos only, `false` = live handles only, omit = both. |
-
----
-
-## Instantiation and handles
+## Build and run
 
 ### `instantiate`
 
-Create an estimator or pipeline from an sktime **craft** specification string.
-Composition is expressed directly in the spec. `craft()` evaluates that specification, so only accept trusted input; registry lookup and result-type checks do not make it a sandbox. Compatibility may be checked during construction or fitting.
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `spec` | string | ✅ | Craft spec, e.g. `ARIMA(order=(1, 1, 1))` or `Detrender() * ARIMA()`. |
-
-Returns an `est_…` handle. The spec must *call* the class: a bare class name
-such as `NaiveForecaster` is rejected with a hint to write `NaiveForecaster()`.
-
-### `list_handles`
-
-Lists all active estimator handles. Takes no arguments.
-
-### `release_handle`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `handle` | string | ✅ | Estimator handle to release. |
-
----
-
-## Execution
-
-### `fit`
-
-Fit an estimator. Supply `X`/`y` as either live handles or demo dataset names,
-depending on the estimator's scitype.
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `estimator_handle` | string | ✅ | — | Handle from `instantiate`. |
-| `X_handle` | string | — | — | Data handle for `X` (features, panel). |
-| `y_handle` | string | — | — | Data handle for `y` (target, labels). |
-| `X_dataset` | string | — | — | Demo dataset name for `X`. |
-| `y_dataset` | string | — | — | Demo dataset name for `y`. |
-| `fh` | int or list | — | — | Forecast horizon passed through to `fit`. |
-| `run_async` | boolean | — | `false` | Run in the background, return a `job_id`. See [`run_async`](#run-async). |
-
-### `predict`
-
-Generate predictions from a fitted estimator.
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `estimator_handle` | string | ✅ | — | Handle of a **fitted** estimator. |
-| `horizon` | integer | — | `12` | Forecast horizon. At most `SKTIME_MCP_MAX_HORIZON` steps (default 10000); larger requests are rejected before any work, with or without `run_async`. |
-| `mode` | string | — | `predict` | One of `predict`, `predict_interval`, `predict_quantiles`, `predict_proba`, `predict_var`. |
-| `coverage` | float or list | — | `0.9` | Coverage level(s) — used by `predict_interval`. |
-| `alpha` | float or list | — | — | Quantile level(s) — used by `predict_quantiles`. |
-| `X_handle` | string | — | — | Data handle for `X`. |
-| `y_handle` | string | — | — | Data handle for `y`: the series a detector annotates or a transformer transforms (as in `fit`); forecasters ignore it. |
-| `X_dataset` | string | — | — | Demo dataset name for `X`. |
-| `y_dataset` | string | — | — | Demo dataset name for `y`. |
-| `run_async` | boolean | — | `false` | Run in the background, return a `job_id`. |
-
-Interval and quantile forecasts are **modes of this tool**, not separate tools.
-`predict_proba` returns a numeric summary of the forecast distribution rather
-than the distribution object: `{"distribution": "Normal", "mean": {<period>:
-value}, "var": {<period>: value}, "quantiles": {<period>: {"0.05": v, "0.5": v,
-"0.95": v}}}`. A forecaster without probabilistic support (tag
-`capability:pred_int` false) gets a structured error for every probabilistic
-mode instead of a raw `NotImplementedError`.
-
-The full result is also registered as a **data handle** and returned as
-`prediction_handle` (metadata `source: "prediction"`, plus `estimator_handle`,
-`mode`, `horizon`, `cutoff`). Use it like any other handle: `plot_series` it next
-to the train/test handles, `save_data` it to a file, `inspect_data` it, or score
-it with `call_method` on a metric, e.g.
-`{"y_true_data_handle": "<test handle>", "y_pred_data_handle": "<prediction_handle>"}`.
-Interval/quantile handles hold the flattened columns of the JSON response
-(e.g. `Coverage_0.9_lower`); a `predict_proba` handle holds `<var>_mean`,
-`<var>_var` and `<var>_0.05` / `<var>_0.5` / `<var>_0.95`. When the JSON is truncated (over 500 rows) the
-handle still holds the complete forecast. For `run_async`, the handle is in the
-job result.
-
-### `update`
-
-Update a fitted estimator with new data.
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `estimator_handle` | string | ✅ | Handle of a fitted estimator. |
-| `X_handle` / `y_handle` | string | — | Data handles for the new data. |
-| `X_dataset` / `y_dataset` | string | — | Demo dataset names for the new data. |
-
-### `get_fitted_params`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `estimator_handle` | string | ✅ | Handle of a fitted estimator. |
+Creates an object from a `spec` and returns its handle. Works for every kind of sktime
+object, not only estimators.
 
 ### `call_method`
 
-Escape hatch: call any native method on an instantiated component. Use this for
-scitypes that do not fit the `fit`/`predict` shape — splitters, metrics, aligners.
-After a successful native `fit` or `update`, you can use the same handle with
-`predict`. If a refit or update fails, the previous fitted model remains available.
-If a fit or update is already running on that handle, wait for it to finish
-before retrying the training call.
+Calls `method` of the object behind `handle`, or reads an attribute such as `cutoff`.
+This is how models are fitted, used and updated.
 
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `handle_id` | string | ✅ | Handle of the instantiated component. |
-| `method_name` | string | ✅ | Method to call, e.g. `split`, `get_alignment`, `__call__`. |
-| `kwargs` | object | — | Keyword arguments. Keys suffixed `_dataset` or `_data_handle` inject server-side data, e.g. `{"y_dataset": "airline"}`. |
+```json
+{"handle": "model", "method": "fit", "args": ["y_train"], "kwargs": {"fh": [1, 2, 3]}}
+{"handle": "model", "method": "predict", "assign_to": "y_pred"}
+{"handle": "model", "method": "predict_interval", "kwargs": {"coverage": [0.5, 0.9]}}
+{"handle": "model", "method": "update", "args": ["y_new"]}
+{"handle": "metric", "method": "__call__", "args": ["y_test", "y_pred"]}
+```
+
+Nothing is filled in. If sktime needs a horizon and none was given, you get sktime's
+error and not a default horizon. Methods that return the object itself, such as `fit`,
+return the same handle. Private methods cannot be called.
+
+While a background job uses an object, a second call on the same object is refused.
+
+### `call_function`
+
+Calls a public sktime `function`, with the same arguments as `call_method`:
+
+```json
+{"function": "temporal_train_test_split", "args": ["y"], "kwargs": {"test_size": 12},
+ "assign_to": ["y_train", "y_test"]}
+```
+
+If several sktime modules have a function of that name, the error lists the dotted paths
+to choose from.
+
+### `get_fitted_params`
+
+What an estimator learned in `fit`. `deep=false` leaves out nested estimators.
 
 ### `evaluate`
 
-Cross-validate a forecaster with expanding-window CV. Each fold trains on an
-expanding window and scores the `fh` steps after its cutoff; cutoffs advance by
-`step_length`. Without `initial_window`, exactly `cv_folds` folds are run, the
-last one ending at the final observation. The response reports `cv_folds_run`,
-the `initial_window`, `fh` and `step_length` actually used, and
-`cv_folds_requested` only when `cv_folds` drove the fold count (i.e. when
-`initial_window` was not set). Invalid fold geometry is rejected before a
-background job starts or a dense horizon is allocated. The maximum step in
-`fh` must not exceed `SKTIME_MCP_MAX_HORIZON` (default `10000`).
+Cross-validation with sktime's own `evaluate` function for the type of `estimator`:
+forecaster, classifier or regressor. For other types sktime has no such function, and the
+tool says so.
 
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `estimator_handle` | string | ✅ | — | Handle from `instantiate`. |
-| `y` | string | ✅ | — | Target series: a data handle ID **or** a demo dataset name. |
-| `X` | string | — | — | Exogenous series: data handle ID or demo dataset name. |
-| `cv_folds` | integer | — | `3` | Number of folds. Needs `len(y) >= max(fh) + (cv_folds - 1) * step_length + 1`. Ignored when `initial_window` is set. |
-| `metric` | string | — | — | Metric name, e.g. `MeanAbsolutePercentageError`. |
-| `initial_window` | integer | — | — | Initial training window; folds run from here to the end of the series. Must be `<= len(y) - max(fh)`. |
-| `fh` | integer \| int[] | — | `1` | Forecast horizon scored per fold, relative to the cutoff. Integer `n` = steps `1..n` (e.g. `12` for 12-step-ahead); list = exactly those steps (e.g. `[1, 6, 12]`). |
-| `step_length` | integer | — | `1` | Steps the cutoff advances between folds; larger values mean fewer refits. |
-| `run_async` | boolean | — | `false` | Run in the background, return a `job_id`. |
+| Argument | Meaning |
+| :--- | :--- |
+| `estimator`, `y`, `X` | Handles. |
+| `cv` | Splitter, as a handle or a spec. |
+| `scoring` | Metric, as a handle or a spec, or a list of them. |
+| `kwargs` | Other arguments of sktime's function, such as `strategy`, `error_score` or `backend`. |
 
----
+The result is sktime's table with one row per fold.
 
 ## Data
 
-### `load_data_source`
+### `load_data`
 
-Load data into a `data_…` handle. The `config` object must carry a `type` key.
+```{important}
+Loading never changes data. Nothing is guessed, filled, sorted or renamed. If information
+is missing, loading fails and says what to add.
+```
 
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `config` | object | ✅ | — | Source configuration; must include `type`. |
-| `run_async` | boolean | — | `false` | Load in the background, return a `job_id`. |
+Give exactly one source:
 
-Supported `config.type` values:
-
-| `type` | Additional keys |
+| Source | Use |
 | :--- | :--- |
-| `pandas` | `data`, `time_column`, `target_column` |
-| `file` | `path` (CSV / `.xlsx` / Parquet), `time_column`, `target_column` |
-| `sql` | connection and query keys, `time_column`, `target_column` |
-| `url` | `path`/URL, `time_column`, `target_column` |
+| `dataset` | An sktime dataset, by loader name (`airline`) or class (`Airline`). `options` holds the loader's arguments, such as `{"name": "ArrowHead", "split": "train"}`. Plain strings in `options` are always text. |
+| `path` | A `.parquet` file, or a format with an sktime reader: `.ts`, `.tsf`, `.arff` and UCR `.tsv`. `reader` names another sktime reader, such as `load_from_long_to_dataframe`. |
+
+**Your own data goes through parquet.** Prepare it in Python first, so that you decide how
+gaps and duplicates are handled:
+
+1. Put the time in the index, sorted and without duplicates. For panel data use a
+   MultiIndex with the time as its last level.
+2. Use one column per variable, with numbers in the columns a model will use.
+3. Save it with `df.to_parquet(path)`.
+
+**Always give the frequency of a DatetimeIndex.** Parquet does not store it, and sktime
+needs it. Pass `freq`, for example `freq="MS"` for month starts, `"D"` for days or `"h"`
+for hours. If the timestamps follow no frequency, say so with `freq="irregular"`. A
+frequency that does not fit the timestamps is an error. A PeriodIndex or a numeric index
+needs no `freq`.
+
+**Load `y` and `X` separately** with `columns`. One name gives a Series, a list gives a
+DataFrame:
 
 ```json
-{
-  "type": "file",
-  "path": "/data/sales.csv",
-  "time_column": "date",
-  "target_column": "revenue"
-}
+{"path": "/data/sales.parquet", "columns": "revenue", "freq": "MS", "assign_to": "y"}
+{"path": "/data/sales.parquet", "columns": ["price", "promo"], "freq": "MS", "assign_to": "X"}
 ```
+
+CSV, Excel, SQL and URLs are not read. Load those with pandas and save parquet.
 
 ### `inspect_data`
 
-Rich metadata for a loaded handle: mtype, scitype, shape, column names, dtypes,
-index level names, inferred frequency, cutoff, missing-value count, a 5-row head
-preview, and per-column summary statistics. A single target with a panel or
-hierarchical index is described as a one-column table.
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `data_handle` | string | ✅ | Handle to inspect. |
-
-### `split_data`
-
-Split a series into temporal train/test handles. Provide **exactly one** of
-`test_size` or `fh`.
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `data_handle` | string | ✅ | Handle to split. |
-| `test_size` | number | — | Hold-out fraction, exclusive range `(0.0, 1.0)`. The test count is rounded up, as in sktime, and must leave at least one training observation. Mutually exclusive with `fh`. |
-| `fh` | int or list | — | Integer: hold out that many final steps. List: holds out `max(fh)` steps — `fh=[1,5,10]` reserves 10. Mutually exclusive with `test_size`. |
-
-Returns `train_handle` and `test_handle`.
-
-### `transform_data`
-
-Returns a **new** handle; the input handle is unchanged.
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `data_handle` | string | ✅ | — | Handle to transform. |
-| `action` | string | — | `format` | `format` or `convert`. |
-| `auto_infer_freq` | boolean | — | `true` | *(format)* Infer and set `DatetimeIndex` frequency. |
-| `fill_missing` | boolean | — | `true` | *(format)* Forward/backward-fill missing values. |
-| `remove_duplicates` | boolean | — | `true` | *(format)* Drop duplicate timestamps, keeping the first. |
-| `to_mtype` | string | — | — | *(convert, required)* Target mtype, e.g. `pd.DataFrame`, `pd.Series`, `np.ndarray`. |
-
-`action="format"` also fills index gaps and reports what it did in `changes_applied`.
+Shows a data handle as sktime sees it: scitypes and mtypes, shape, index, frequency,
+values, missing values and statistics. If sktime does not accept the data, `refused` has
+its reasons.
 
 ### `save_data`
 
-Writes the target `y` and any exogenous `X` behind a handle to one file,
-creating parent directories as needed.
+Writes a data handle to `path`. `format` is `parquet` (default), `csv` or `json`. CSV and
+JSON write the index as columns, listed in `index_columns`. An existing file is kept
+unless `overwrite=true`.
 
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `data_handle` | string | ✅ | — | Handle to export. |
-| `path` | string | ✅ | — | Destination path. |
-| `format` | string | — | `csv` | `csv`, `parquet`, or `json`. |
-| `overwrite` | boolean | — | `false` | Refuse to replace an existing file unless explicitly enabled. The response reports whether a file was replaced. |
+## Output
 
-```{warning}
-The format comes from the `format` argument, **not** the file extension.
-Writing to `out.parquet` with the default `format` produces a CSV.
+### `plot`
+
+Runs one of sktime's plotting functions (`plot_series`, `plot_windows`,
+`plot_correlations`, `plot_lags`, `plot_calibration`, `plot_interval` and others) and
+returns the image. `args` and `kwargs` are those of the function:
+
+```json
+{"function": "plot_series", "args": ["y_train", "y_test", "y_pred"],
+ "kwargs": {"labels": ["train", "test", "forecast"], "pred_interval": "interval"}}
 ```
 
-CSV and JSON write the time index as a column named after the index
-(`time` when the index is unnamed, `time_index` if that name is already a
-data column). The response reports it as `time_column`; pass that value back
-as `load_data_source`'s `time_column` to reload the file with its time index.
-A MultiIndex becomes one column per level, listed in `index_columns`.
-Parquet keeps the index in the file itself (`time_column` is `null`) and is
-reloaded without `time_column`.
-
-### `release_data_handle`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `data_handle` | string | ✅ | Data handle to release. |
-
-### `plot_series`
-
-Plot one or more series. Saves a file when `path` is given. Otherwise PNG and
-WebP plots are returned as an MCP image content block next to the JSON metadata,
-and SVG plots as a base64 string in `image_base64`.
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `data_handles` | array of string | ✅ | — | Handles to plot, e.g. the train/test handles from `split_data` and the `prediction_handle` from `predict`. |
-| `labels` | array of string | — | — | Legend label per handle. |
-| `title` | string | — | — | Plot title. |
-| `path` | string | — | — | Save location, e.g. `/tmp/plot.png`. Omit to get the plot back inline. |
-| `figsize` | array | — | `[12, 6]` | `[width, height]` in inches. |
-| `dpi` | integer | — | `150` | Resolution. |
-| `markers` | string or array | — | — | Marker style(s), e.g. `"o"` or `[".", "x"]`. |
-| `x_label` / `y_label` | string | — | — | Axis labels. |
-| `image_format` | string | — | `png` | `png`, `svg`, or `webp`. |
-
----
-
-## Persistence and code generation
+`path` saves the image instead. `figsize`, `dpi` and `image_format` (`png`, `svg`,
+`webp`) set its form.
 
 ### `export_code`
 
-Emit Python that reconstructs the estimator or loads a saved model. This does not capture custom data preparation, fitted state or the complete conversation. The optional fit example uses a demo dataset; review and execute the export in your target environment.
+Writes the steps that led to `handle` as a Python script with its imports. It is plain
+sktime code that runs without the server. Steps the handle does not depend on are left
+out.
 
-Specs that reference `np.`/`pd.` are emitted as explicit imports plus the
-constructor call (the server-side `craft()` namespace is not available
-outside the server); a `warnings` list is returned when that is not possible.
-Fit examples unpack `(y, X)` datasets such as `longley` and pass `X`.
-Detector examples fit and predict on the series itself. For segmentation
-datasets, the example unpacks the series from the loader's return value.
-In the detector, clusterer and forecasting-metric examples, the helper names
-the snippet binds are aliased when they would collide with `var_name`, so
-values such as `y_true` or `X` still produce runnable code.
+### `save_model` and `load_model`
 
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `handle` | string | ✅ | — | Estimator/pipeline handle. |
-| `var_name` | string | — | `model` | Variable name in the generated code. |
-| `include_fit_example` | boolean | — | `false` | Append a fit/predict example. Clusterers get a panel-data example (default `unit_test`) and forecasting metrics an example on inline series (`dataset` is not used); object types without a generic example, such as distances and parameter estimators, get none and a `warnings` entry instead. |
-| `dataset` | string | — | `airline` | Dataset used in the example. |
+`save_model` writes sktime's own format, a `.zip` file, through the object's `save`
+method. MLflow is used for MLflow and storage addresses, or with `format="mlflow"`.
+`options` go to the saving function. `load_model` reads both, also when the file was
+saved outside the server. Saved models are pickles, so only load files you trust.
 
-### `save_model`
+## Handles
 
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `estimator_handle` | string | ✅ | Estimator to save. |
-| `path` | string | ✅ | Local directory (`file://` URIs accepted) or MLflow URI. |
-| `mlflow_params` | object | — | Extra parameters for `sktime.utils.mlflow_sktime.save_model`. |
-
-### `load_model`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `path` | string | ✅ | Path to the saved model directory. |
-
-Registers the loaded model and returns a new `est_…` handle.
-
----
+`list_handles` shows every stored object with its type and shape. `release_handle` frees
+one. At most `SKTIME_MCP_MAX_DATA_HANDLES` data handles and 100 other
+objects are kept. Beyond that the least recently used ones are dropped, and using one
+says that it was evicted.
 
 ## Background jobs
 
-See [the `run_async` flag](#run-async) for how jobs are created.
+`call_method`, `call_function`, `evaluate` and `load_data` accept `run_async=true`. They
+then return a `job_id` at once. `check_job_status` shows the status and, when finished,
+the normal result. `list_jobs` lists jobs and `cancel_job` cancels one. A call that is
+already running cannot be stopped in Python: it finishes, and its result is not reported.
 
-### `check_job_status`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `job_id` | string | ✅ | Job to check. |
-
-Returns status, progress, and — once `completed` — the result.
-
-### `list_jobs`
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `status` | string | — | — | Filter: `pending`, `running`, `completed`, `failed`, `cancelled`. |
-| `limit` | integer | — | `20` | Page size. |
-| `offset` | integer | — | `0` | Records to skip. |
-
-Returns the page plus `total` and `has_more` for pagination.
-
-### `cancel_job`
-
-| Argument | Type | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `job_id` | string | ✅ | — | Job to cancel. |
-| `delete` | boolean | — | `false` | Also remove the job record — useful for tidying completed or failed jobs. |
-
-Cancellation is cooperative: the server holds a reference to the running task and
-cancels it, but work already inside a blocking sktime call finishes its current
-step before stopping.
-
----
-
-(run-command)=
 ## System
 
 ### `run_command`
 
-```{danger}
-**This tool executes arbitrary shell commands** with the full privileges of the
-user account running the server. It is not sandboxed, and it is not restricted to
-the sktime registry.
-
-A client that is allowed to call `run_command` can read, modify, or delete any
-file the server process can reach, and can make network requests.
+```{warning}
+Runs any shell command with the rights of the account that runs the server. It is not a
+sandbox. Keep it on ask-every-time in your client, or disable it.
 ```
 
-It exists so that an assistant can repair its own environment mid-session —
-typically installing an optional dependency that an estimator turned out to need:
-
-```text
-pip install mlflow
-```
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `command` | string | ✅ | The shell command to run. |
-
-Commands have a 120-second execution timeout. On timeout, the server terminates
-the process group on POSIX, returns the output captured so far, and reports
-`success: false` and `timed_out: true`. Output is capped and includes a
-`truncated` flag. Cleanup is also bounded if a detached descendant keeps an
-output pipe open; descendants that leave the process group are not guaranteed
-to be terminated.
-
-**Treat this as opt-in.** Most MCP clients prompt before each tool call and let
-you allow or deny individual tools — leave `run_command` on ask-every-time, or
-disable it outright, unless you specifically want the assistant installing
-packages and inspecting the filesystem on your behalf. For stronger isolation,
-use a container with restricted mounts and privileges (see the Docker option in
-the {doc}`user-guide`). Its isolation depends on that configuration; host mounts
-and elevated privileges can expose the host.
-
-See {doc}`developer/architecture` for the full trust boundary.
-
----
+It exists so that missing packages can be installed into the server's environment.
 
 ## Resources
 
-Besides tools, the server exposes read-only MCP resources. A client can read
-them directly, without a tool call. Each returns `application/json` text with
-the same JSON as the tool it is built on, and creates no handles or jobs.
-
-| URI | Same JSON as | Content |
-| :--- | :--- | :--- |
-| `sktime://tags` | `query_registry` with `task="tag"` | Every capability tag, all pages merged into one `results` list. |
-| `sktime://datasets` | `list_available_data` with `is_demo=true` | Built-in demo datasets grouped by task. |
-| `sktime://components/{name}` | `describe_component` | Description of one registered component class. |
-
-`{name}` must be a class name or a dotted alias such as
-`sktime.forecasting.arima.ARIMA`. Anything else is rejected before any lookup.
-A malformed or unregistered name, or an unknown URI, returns a JSON-RPC error
-with code `-32602` (invalid params).
+| URI | Content |
+| :--- | :--- |
+| `sktime://tags` | All capability tags. |
+| `sktime://datasets` | The same as `list_available_data(is_demo=true)`. |
+| `sktime://components/{name}` | The same as `describe_component`. |

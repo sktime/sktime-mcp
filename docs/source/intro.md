@@ -34,8 +34,9 @@ If you are new to MCP‑based workflows, start with the **Quick Start** below, t
 
 - **Registry-Driven Discovery:** Find estimators by capability tag and name search against the live `sktime` registry (e.g., "probabilistic forecaster that handles missing data") — reading installed metadata, never recalling it from memory.
 - **Composition via `craft()`:** Build pipelines (Transformer → Forecaster) from a single spec string, constructed by sktime itself. Compatibility errors may surface during construction or fitting.
-- **Universal Data Loading:** Ingest data from Pandas, SQL, URLs, and files — CSV, Excel, and Parquet.
-- **Execution Runtime:** Stateful engine that manages object lifecycles, fitting, predicting, and background jobs, all via MCP tool calls.
+- **Data as it is:** Load sktime's datasets and file formats, and parquet files. Nothing is guessed or changed.
+- **All of sktime:** Call any method or function of sktime with its own arguments, and use the results in later calls.
+- **Code export:** Turn a session into a plain sktime script.
 
 ---
 
