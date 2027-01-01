@@ -172,12 +172,29 @@ class TestRedactForLogging:
             f"https://demo:{SECRET}@[invalid/db",
             f"https://example.invalid/data?%74oken={TOKEN}&format=csv",
             f"https://example.invalid/data#access_token={TOKEN}",
+            f"password = {SECRET}",
+            f"export API_KEY={SECRET}",
+            f"--password={SECRET}",
+            f"API_KEY := {SECRET}",
+            f"password != {SECRET}",
+            f"https://h/x?secret+answer={SECRET}",
         ],
     )
     def test_credentials_inside_error_prose(self, text):
         output = redact_for_logging({"error": text})
         assert SECRET not in str(output)
         assert TOKEN not in str(output)
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "File already exists: '/tmp/out.csv'. Pass overwrite=true to replace it, "
+            "or choose a different path.",
+            "Invalid tag key(s): ['capability:pred_interval']. Use task='tag' to see valid keys.",
+        ],
+    )
+    def test_prose_before_a_pair_is_not_its_key(self, message):
+        assert redact_errors({"error": message})["error"] == message
 
     def test_error_redaction_preserves_successful_data(self):
         url = f"mysql://demo:{SECRET}@example.invalid/db"
