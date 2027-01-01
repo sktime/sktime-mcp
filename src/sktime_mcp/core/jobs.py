@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 logger.addFilter(RedactingFilter())
 
 MAX_WORKERS = 4
+JOB_THREADS = "sktime-mcp-job"
 
 
 class JobStatus(Enum):
@@ -77,7 +78,7 @@ class JobManager:
         self.jobs: dict[str, JobInfo] = {}
         self.lock = threading.Lock()
         self._futures: dict[str, Future] = {}
-        self._pool = ThreadPoolExecutor(max_workers, thread_name_prefix="sktime-mcp-job")
+        self._pool = ThreadPoolExecutor(max_workers, thread_name_prefix=JOB_THREADS)
 
     def start(
         self, work: Callable[[], dict[str, Any]], *, job_type: str, description: str = ""
@@ -104,9 +105,10 @@ class JobManager:
             # A cancelled job stays cancelled, and its late result is dropped.
             if job.status is JobStatus.CANCELLED:
                 return
-            job.end_time = datetime.now()
+            # A failed result is kept as well, since it can hold a hint.
+            job.end_time, job.result = datetime.now(), result
             if result.get("success"):
-                job.status, job.result = JobStatus.COMPLETED, result
+                job.status = JobStatus.COMPLETED
             else:
                 job.status = JobStatus.FAILED
                 job.error = str(result.get("error", "Unknown error"))

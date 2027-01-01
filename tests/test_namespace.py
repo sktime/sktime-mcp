@@ -50,3 +50,11 @@ def test_only_sktime_is_reachable(path):
 def test_class_is_not_a_function():
     with pytest.raises(UnknownNameError, match="instantiate"):
         find_function("NaiveForecaster")
+
+
+def test_sklearn_imports_are_real():
+    for name in ("HistGradientBoostingRegressor", "LinearRegression", "RBF"):
+        line = import_line(name)
+        if line:
+            exec(line, {})
+    assert import_line("HistGradientBoostingRegressor").startswith("from sklearn.ensemble import")

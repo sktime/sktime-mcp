@@ -76,7 +76,9 @@ def _load_parquet(
         raise calls.CallError("A parquet file holds one table, so assign_to takes one name.")
     wanted = [columns] if isinstance(columns, str) else columns
     data = pd.read_parquet(path, columns=wanted)
-    code = f"pd.read_parquet({str(path)!r}" + (f", columns={wanted!r})" if wanted else ")")
+    code = f"pd.read_parquet({str(path)!r}" + (
+        f", columns={wanted!r})" if wanted is not None else ")"
+    )
     if isinstance(columns, str):
         data, code = data[columns], f"{code}[{columns!r}]"
     if len(data) == 0:
@@ -139,7 +141,7 @@ def _notes(data: Any) -> list[str]:
     ]
 
 
-def _load_variable(name: str) -> dict[str, Any]:
+def _load_variable(name: str, assign_to: str | list[str] | None) -> dict[str, Any]:
     store = get_store()
     if not store.shared:
         raise calls.CallError(
@@ -147,6 +149,11 @@ def _load_variable(name: str) -> dict[str, Any]:
             "your code. In standalone mode, save the data to a parquet file and pass its path."
         )
     data = store.get(name)
+    if isinstance(assign_to, list):
+        raise calls.CallError("A variable is one object, so assign_to takes one name.")
+    if assign_to not in (None, name):
+        get_history().add_call(Source(name, {name}), [store.put(data, assign_to)])
+        name = assign_to
     accepted, refused = sktime_types(data)
     response = {"success": True, "handle": name, "result": show(data), "sktime_types": accepted}
     if not accepted:
@@ -177,7 +184,7 @@ def _load(
     if dataset:
         return _load_dataset(dataset, options or {}, assign_to)
     if variable:
-        return _load_variable(variable)
+        return _load_variable(variable, assign_to)
     if not source.is_file():
         raise calls.CallError(f"There is no file at '{source}'.")
     if is_parquet:

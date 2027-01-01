@@ -16,6 +16,7 @@ from typing import Any
 from sktime_mcp.core import results
 from sktime_mcp.core.arguments import Source, resolve_call, resolve_spec
 from sktime_mcp.core.history import changes_object, get_history
+from sktime_mcp.core.jobs import JOB_THREADS
 from sktime_mcp.core.store import check_name, get_store, is_data, is_sktime_object
 from sktime_mcp.redaction import RedactingFilter
 
@@ -113,9 +114,10 @@ def run(
         value, source = list(value), Source(f"list({source.code})", source.handles, source.names)
 
     figure = results.find_figure(value)
-    changed = {target} if target and changes else set()
+    # Every handle of the object sees the change, not only the one that was used.
+    changed = set(store.names_of(owner)) if target and changes else set()
     if owner is not None and value is owner and assign_to in (None, target):
-        get_history().add_call(source, [], changes={target}, imports=imports)
+        get_history().add_call(source, [], changes={target, *changed}, imports=imports)
         return {"success": True, "handle": target, "result": results.describe(value)}
 
     described, names, unpacked = _store_result(value, assign_to)
@@ -141,16 +143,20 @@ def guarded(operation: Callable[[], dict[str, Any]], *, collect: bool = True) ->
         except Exception as e:
             logger.error("%s: %s", type(e).__name__, e, exc_info=True)
             return failure(e)
-    with _ONE_AT_A_TIME, warnings.catch_warnings(record=True) as caught:
+    caught: dict[str, None] = {}
+
+    def note(message, category, filename, lineno, file=None, line=None):
+        if threading.current_thread().name.startswith(JOB_THREADS):
+            # Python's warning handling is shared, but this is not from our call.
+            logger.warning("Background job: %s: %s", category.__name__, message)
+        elif not issubclass(category, _QUIET_WARNINGS):
+            caught[f"{category.__name__}: {message}"] = None
+
+    with _ONE_AT_A_TIME, warnings.catch_warnings():
         warnings.simplefilter("default")
+        warnings.showwarning = note
         response = guarded(operation, collect=False)
-    messages = list(
-        dict.fromkeys(
-            f"{w.category.__name__}: {w.message}"
-            for w in caught
-            if not issubclass(w.category, _QUIET_WARNINGS)
-        )
-    )
+    messages = list(caught)
     if messages:
         response["warnings"] = messages[:10]
     return response
@@ -232,12 +238,16 @@ def call_function(
     check_targets(assign_to)
     module, function = find_function(name)
     positional, named, inner = resolve_call(args, kwargs, get_store())
-    short = name.rpartition(".")[2]
+    short = alias = name.rpartition(".")[2]
+    targets = assign_to if isinstance(assign_to, list) else [assign_to]
+    if short in targets or short in get_store():
+        # A handle has the function's name, so the exported script needs another one.
+        alias = f"_{short}"
     return run(
         function,
         positional,
         named,
-        Source(f"{short}({inner.code})", inner.handles, inner.names),
+        Source(f"{alias}({inner.code})", inner.handles, inner.names),
         assign_to=assign_to,
-        imports={f"from {module} import {short}"},
+        imports={f"from {module} import {short}" + (f" as {alias}" if alias != short else "")},
     )
