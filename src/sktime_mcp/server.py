@@ -5,7 +5,6 @@ Main entry point for the Model Context Protocol server
 that exposes sktime's registry and execution capabilities to LLMs.
 """
 
-import argparse
 import asyncio
 import copy
 import functools
@@ -13,7 +12,7 @@ import json
 import logging
 import os
 import sys
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import jsonschema
@@ -52,6 +51,13 @@ from mcp.types import (
 )
 
 from sktime_mcp.config import settings
+from sktime_mcp.kernel.client import (
+    Kernel,
+    KernelError,
+    active_kernel,
+    start_kernel_mode,
+    stop_kernel_mode,
+)
 from sktime_mcp.redaction import RedactingFilter, redact_errors, redact_for_logging, redact_text
 from sktime_mcp.resources import (
     JSON_MIME_TYPE,
@@ -384,6 +390,14 @@ async def list_tools(
 # ===================================================================
 
 
+def _run_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Run a tool where the handles are: in this process, or in the shared kernel."""
+    kernel = active_kernel()
+    if kernel is None or not TOOLS[name].uses_handles:
+        return run_tool(name, arguments)
+    return kernel.run_tool(name, arguments)
+
+
 def _error_result(message: str) -> CallToolResult:
     """Build the structured ``{"success": false, "error": ...}`` error response."""
     body = json.dumps({"success": False, "error": redact_text(message)})
@@ -430,7 +444,7 @@ async def call_tool(ctx: ServerRequestContext, params: CallToolRequestParams) ->
             result = {"success": False, "error": f"Unknown tool: {name}"}
         else:
             # In a thread, so that a long call does not block other requests.
-            result = await asyncio.to_thread(run_tool, name, arguments)
+            result = await asyncio.to_thread(_run_tool, name, arguments)
 
         result, image = _split_image(result)
 
@@ -519,12 +533,37 @@ async def _periodic_job_cleanup():
             logger.exception("Error during periodic job cleanup")
 
 
+def _start_kernel(kernel: Kernel) -> None:
+    try:
+        kernel.start()
+    except KernelError as e:
+        # The next tool call tries again and reports the problem to the client.
+        logger.error("Kernel: %s", e)
+
+
+@asynccontextmanager
+async def kernel_mode():
+    """Keep the shared kernel running, if the settings ask for one."""
+    kernel = start_kernel_mode()
+    if kernel is None:
+        yield
+        return
+    server.instructions = kernel.instructions
+    # Ready early, because the agent's own code may come before the first tool call.
+    starting = asyncio.create_task(asyncio.to_thread(_start_kernel, kernel))
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(stop_kernel_mode)
+        await asyncio.gather(starting, return_exceptions=True)
+
+
 async def run_server():
     """Run the MCP 2 server on stdio and retain its cleanup task."""
     cleanup_task = asyncio.create_task(_periodic_job_cleanup())
     try:
         # Keep MCP 2's private wire descriptor and stdout protection.
-        async with stdio_server() as (read_stream, write_stream):
+        async with kernel_mode(), stdio_server() as (read_stream, write_stream):
             sys.stdout = sys.stderr
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
@@ -533,43 +572,11 @@ async def run_server():
             await cleanup_task
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for the ``sktime-mcp`` console script.
+def main() -> None:
+    """Start from the command line. Kept so that ``python -m sktime_mcp.server`` works."""
+    from sktime_mcp.cli import main as cli_main
 
-    Returns
-    -------
-    argparse.ArgumentParser
-        Parser accepting ``--version``/``-V`` and ``--help``. With no
-        arguments the server starts on stdio.
-    """
-    parser = argparse.ArgumentParser(
-        prog="sktime-mcp",
-        description=(
-            "MCP (Model Context Protocol) server exposing the sktime ecosystem "
-            "to LLM clients. Runs on stdio when invoked without arguments."
-        ),
-    )
-    parser.add_argument(
-        "-V",
-        "--version",
-        action="version",
-        version=f"sktime-mcp {__version__}",
-        help="print the installed sktime-mcp version and exit",
-    )
-    return parser
-
-
-def main():
-    """Main entry point."""
-    # Parsed before any stdio redirection so that --version/--help reach the
-    # real stdout rather than the MCP JSON-RPC stream.
-    build_arg_parser().parse_args()
-
-    try:
-        asyncio.run(run_server())
-    except KeyboardInterrupt:
-        print("\nINFO: sktime-mcp server shut down gracefully.")
-        sys.exit(0)
+    cli_main()
 
 
 if __name__ == "__main__":

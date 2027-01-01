@@ -91,7 +91,7 @@ def _load_parquet(
                 index.freq = freq
             except ValueError as e:
                 raise calls.CallError(
-                    f"freq='{freq}' does not fit the time index: {e} Nothing was changed. Give "
+                    f"freq='{freq}' does not fit the time index: {str(e).rstrip('.')}. Nothing was changed. Give "
                     "the frequency the timestamps follow, or fill the gaps before saving."
                 ) from e
             set_freq = True

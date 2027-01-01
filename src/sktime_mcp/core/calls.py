@@ -51,6 +51,9 @@ def failure(error: Exception) -> dict[str, Any]:
             f"Install missing packages into the server's environment with: "
             f"{sys.executable} -m pip install <package>"
         )
+    elif words := getattr(error, "passed_as_text", None):
+        names = ", ".join(repr(w) for w in words)
+        response["hint"] = f"There is no handle called {names}, so it was passed on as text."
     return response
 
 
@@ -108,7 +111,12 @@ def run(
     """
     store = get_store()
     owner = store.get(target) if target else None
-    value = function(*args, **kwargs)
+    try:
+        value = function(*args, **kwargs)
+    except Exception as e:
+        if source.words:
+            e.passed_as_text = source.words
+        raise
     if inspect.isgenerator(value) or type(value).__name__ in ("zip", "map", "filter"):
         value, source = list(value), Source(f"list({source.code})", source.handles, source.names)
 
@@ -206,7 +214,8 @@ def call_method(
             return run(lambda: bound, [], {}, source, assign_to=assign_to)
         positional, named, inner = resolve_call(args, kwargs, store)
         call = handle if method == "__call__" else f"{handle}.{method}"
-        source = Source(f"{call}({inner.code})", {handle, *inner.handles}, inner.names)
+        code = f"{call}({inner.code})"
+        source = Source(code, {handle, *inner.handles}, inner.names, inner.words)
         return run(
             bound,
             positional,
@@ -237,7 +246,7 @@ def call_function(
         function,
         positional,
         named,
-        Source(f"{short}({inner.code})", inner.handles, inner.names),
+        Source(f"{short}({inner.code})", inner.handles, inner.names, inner.words),
         assign_to=assign_to,
         imports={f"from {module} import {short}"},
     )

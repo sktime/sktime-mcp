@@ -32,6 +32,8 @@ class Source:
     code: str
     handles: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
+    # Arguments that could have been meant as handles, but are not. For error hints.
+    words: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -61,7 +63,7 @@ def resolve_spec(spec: str, store: HandleStore) -> Resolved:
     from sktime_mcp.registry.namespace import spec_namespace
 
     words = set(_WORD.findall(spec))
-    handles = {w for w in words if w in store}
+    handles = {w for w in words if store.can_use(w)}
     namespace = spec_namespace(words - handles)
     namespace.update({name: store.get(name) for name in handles})
     value = craft(spec, namespace)
@@ -116,6 +118,8 @@ def resolve_call(
     code = [p.source.code for p in positional]
     code += [f"{k}={p.source.code}" for k, p in named.items()]
     source = _joined(", ".join(code), [*positional, *named.values()])
+    given = [*(args or []), *(kwargs or {}).values()]
+    source.words = [v for v in given if isinstance(v, str) and v.isidentifier() and v not in store]
     return [p.value for p in positional], {k: p.value for k, p in named.items()}, source
 
 

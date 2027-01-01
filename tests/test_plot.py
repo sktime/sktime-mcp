@@ -70,3 +70,9 @@ def test_other_functions_are_refused():
 
 def test_sktime_error_is_passed_on():
     assert not plot_tool(args=["y"], kwargs={"labels": ["a", "b"]})["success"]
+
+
+def test_misspelt_handle_is_hinted_at():
+    response = plot_tool(args=["y", "forecst"])
+    assert not response["success"]
+    assert "no handle called 'forecst'" in response["hint"]

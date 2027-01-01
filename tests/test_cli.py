@@ -6,7 +6,7 @@ import sys
 import pytest
 
 import sktime_mcp
-from sktime_mcp.server import build_arg_parser
+from sktime_mcp.cli import build_arg_parser
 
 
 def test_version_flag_exits_cleanly_and_prints_version(capsys):
