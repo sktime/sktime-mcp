@@ -7,6 +7,7 @@ import sktime
 from sktime.datasets import load_airline, load_from_tsfile, load_longley, load_tsf_to_dataframe
 
 from sktime_mcp.core.store import get_store
+from sktime_mcp.tools.codegen import export_code_tool
 from sktime_mcp.tools.inspect_data import inspect_data_tool
 from sktime_mcp.tools.list_available_data import list_available_data_tool
 from sktime_mcp.tools.load_data import load_data_tool
@@ -49,6 +50,21 @@ def test_dataset_options_reach_sktime():
     )
     assert response["success"], response
     assert get_store().get("X").shape == (36, 1, 251)
+
+
+def test_dataset_options_are_words_even_if_a_handle_has_the_name():
+    get_store().put(pd.Series([1.0, 2.0]), "test")
+    get_store().put(pd.Series([1.0]), "numpy3D")
+    options = {"split": "test", "return_type": "numpy3d"}
+    response = load_data_tool(dataset="arrow_head", options=options, assign_to=["X", "y"])
+    assert response["success"], response
+    assert get_store().get("X").shape == (175, 1, 251)
+
+    response = load_data_tool(
+        dataset="ArrowHead", options={"return_mtype": "numpy3D"}, assign_to="both"
+    )
+    assert response["success"], response
+    assert "ArrowHead(return_mtype='numpy3D')" in export_code_tool("both")["code"]
 
 
 def test_unknown_dataset():

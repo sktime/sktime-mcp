@@ -8,8 +8,10 @@
 The ``$`` forms also work inside lists and dictionaries. A plain string in there
 stays text, since ``labels=["train", "test"]`` are words even when handles have
 the same names. Only generated handles, such as ``data_1a2b3c4d``, cannot be
-words and are always resolved. Everything else reaches sktime exactly as given. Alongside the objects, the same arguments are written
-as Python source, which is what ``export_code`` replays.
+words and are always resolved. Everything else reaches sktime exactly as given.
+
+Alongside the objects, the same arguments are written as Python source, which is
+what ``export_code`` replays.
 """
 
 import ast
