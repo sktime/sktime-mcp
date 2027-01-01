@@ -1,3 +1,5 @@
+"""Run a shell command, mainly to install packages where the server runs."""
+
 import os
 import signal
 import subprocess

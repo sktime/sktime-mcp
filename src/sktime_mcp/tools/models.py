@@ -35,7 +35,11 @@ def _without_zip(path: Path) -> Path:
 def save_model_tool(
     handle: str, path: str, format: str | None = None, options: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Save a stored object with sktime."""
+    """Save a stored object in sktime's own format or with MLflow.
+
+    sktime's format is a ``.zip`` file and the default for local paths. MLflow is the
+    default for MLflow and storage addresses. ``options`` go to the function that saves.
+    """
 
     def work() -> dict[str, Any]:
         model = get_store().get(handle)
@@ -63,7 +67,10 @@ def save_model_tool(
 
 
 def load_model_tool(path: str, assign_to: str | None = None) -> dict[str, Any]:
-    """Load a model that was saved by sktime or MLflow."""
+    """Load a model that was saved by sktime or MLflow, and store it under a handle.
+
+    Saved models are pickles, which can run code, so only load files you trust.
+    """
 
     def work() -> dict[str, Any]:
         calls.check_targets(assign_to)

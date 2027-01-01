@@ -78,7 +78,26 @@ def plot_tool(
     image_format: str = "png",
     assign_to: str | list[str] | None = None,
 ) -> dict[str, Any]:
-    """Run a plotting function and return its figure as an image."""
+    """Draw with one of sktime's plotting functions.
+
+    Parameters
+    ----------
+    function : str
+        Name of the function.
+    args, kwargs : list and dict, optional
+        Its arguments. Handles are replaced by their objects.
+    path : str, optional
+        File for the image. Without it the image is returned.
+    figsize, dpi, image_format
+        Size in inches, resolution and file type of the image.
+    assign_to : str or list of str, optional
+        Name for what the function returns.
+
+    Returns
+    -------
+    dict
+        The image or its path, or ``error``.
+    """
     return calls.guarded(
         lambda: _plot(function, args, kwargs, path, figsize, dpi, image_format, assign_to)
     )

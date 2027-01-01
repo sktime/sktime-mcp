@@ -33,7 +33,11 @@ def _index_to_columns(df: Any) -> tuple[Any, list[str]]:
 def save_data_tool(
     handle: str, path: str, format: str = "parquet", overwrite: bool = False
 ) -> dict[str, Any]:
-    """Write a Series, DataFrame, index or array to ``path``."""
+    """Write a Series, DataFrame, index or array to ``path``.
+
+    ``format`` is ``parquet``, ``csv`` or ``json``. An existing file is only replaced with
+    ``overwrite=True``.
+    """
 
     def work() -> dict[str, Any]:
         import pandas as pd

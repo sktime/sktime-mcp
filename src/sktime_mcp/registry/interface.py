@@ -60,12 +60,15 @@ class EstimatorNode:
 
     def to_summary(self) -> dict[str, Any]:
         """Return a minimal summary for list operations."""
-        return {
+        summary = {
             "name": self.name,
             "task": self.task,
             "module": self.module,
             "tags": self.tags,
         }
+        if self.task.startswith("dataset"):
+            summary |= {"kind": "class", "options": list(self.class_ref.get_param_names())}
+        return summary
 
 
 class RegistryInterface:

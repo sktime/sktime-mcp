@@ -428,7 +428,7 @@ After the client is configured, ask:
 
 Expected tool behavior:
 
-- Call `list_available_data`.
+- Call `query_registry` with `task="dataset"`.
 - Return the names of sktime's datasets, such as `airline` and `arrow_head`, and the
   options each one takes.
 
@@ -436,18 +436,18 @@ Expected tool behavior:
 
 ## 3. Tool Options
 
-The server offers **21 tools**. The table groups them by need, and the
+The server offers **19 tools**. The table groups them by need, and the
 {doc}`tool-reference` documents every argument.
 
 | Need | Tools | What they do |
 | --- | --- | --- |
-| Discover what sktime can do | `query_registry`, `describe_component`, `list_available_data` | Find estimators, functions, tags and datasets, and read their documentation. |
+| Discover what sktime can do | `query_registry`, `describe_component` | Find estimators, functions, tags and datasets, and read their documentation. |
 | Bring data into the session | `load_data`, `inspect_data`, `save_data` | Load datasets and files without changing them, look at them, and save results. |
-| Build and run models | `instantiate`, `call_method`, `call_function`, `get_fitted_params` | Create any sktime object, and call any of its methods or any sktime function. |
+| Build and run models | `instantiate`, `call_method`, `call_function` | Create any sktime object, and call any of its methods or any sktime function. |
 | Evaluate and reproduce | `evaluate`, `export_code`, `save_model`, `load_model` | Cross-validate, export the session as a script, and keep fitted models. |
 | Visualize | `plot` | Draw with sktime's plotting functions. |
 | Manage state | `list_handles`, `release_handle`, `list_jobs`, `check_job_status`, `cancel_job` | See what is in memory, free it, and follow background work. |
-| Repair the environment | `run_command` | Runs any shell command, see the warning below. |
+| Repair the environment | `run_command` | Install missing packages where the server runs. See the warning below. |
 
 Tool calls create objects under names, called handles, and later calls use those names.
 
@@ -475,7 +475,9 @@ Nothing notifies you when a job completes. Ask if you want to know.
 ```{warning}
 `run_command` executes an arbitrary shell command with the privileges of the
 account running the server, and it is not sandboxed. It exists so the assistant
-can install an optional dependency an estimator turned out to need.
+can install an optional dependency an estimator turned out to need, without
+searching for the environment: the server names the missing packages and the exact
+command, and the package works without a restart.
 
 Most MCP clients let you allow or deny tools individually. Keep this one on
 ask-every-time, or disable it, unless you want the assistant installing packages

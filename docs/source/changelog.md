@@ -20,6 +20,8 @@ and permission lists that name the old tools.
 - `export_code` writes the whole session as a script, not only the model.
 - `plot` uses any of sktime's plotting functions.
 - You choose the names of stored objects with `assign_to`.
+- If a model needs packages that are missing, `instantiate` names all of them and gives the
+  command that installs them where the server runs. They work without a restart.
 - {doc}`kernel-mode`, where the tools and your own code share variables.
 
 ### Moving from 0.1
@@ -32,6 +34,8 @@ and permission lists that name the old tools.
 | `transform_data` to fill gaps or remove duplicates | An sktime transformer such as `Imputer`, or prepare the data before loading it |
 | `load_data_source` | `load_data`, with `dataset` or `path` |
 | CSV, Excel, SQL and URL sources | Save the data as parquet first, or use a variable in kernel mode |
+| `list_available_data` | `query_registry` with `task="dataset"`, and `list_handles` |
+| `get_fitted_params` | `call_method` with `method="get_fitted_params"` |
 | `plot_series` | `plot` |
 | `release_data_handle` | `release_handle` |
 | `X_dataset`, `y_dataset` arguments | Load the dataset with `load_data` and pass its handle |

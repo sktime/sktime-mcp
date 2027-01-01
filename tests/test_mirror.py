@@ -16,7 +16,6 @@ from sktime_mcp.core.store import get_store
 from sktime_mcp.tools.run_sktime import (
     call_function_tool,
     call_method_tool,
-    get_fitted_params_tool,
     instantiate_tool,
 )
 
@@ -252,7 +251,7 @@ def test_tuning_with_stored_parts():
     assert instantiate_tool(spec, "g")["success"]
     call_method_tool("g", "fit", ["y"], {"fh": [1]})
     assert call_method_tool("g", "best_params_")["result"]["value"] == {"sp": 12}
-    fitted = get_fitted_params_tool("g")
+    fitted = call_method_tool("g", "get_fitted_params")
     assert fitted["result"]["value"]["sp"] == 12
 
 

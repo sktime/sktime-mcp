@@ -9,7 +9,10 @@ from sktime_mcp.core.store import get_store, is_data
 
 
 def inspect_data_tool(handle: str) -> dict[str, Any]:
-    """Type, shape, values, missing values and statistics of a data handle."""
+    """Type, shape, values, missing values and statistics of a data handle.
+
+    If sktime does not accept the data, ``refused`` holds sktime's reason for each type.
+    """
 
     def work() -> dict[str, Any]:
         import pandas as pd

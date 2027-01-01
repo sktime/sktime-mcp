@@ -1,6 +1,6 @@
 # Tool Reference
 
-The server offers 21 tools. Each one is a thin layer over sktime: arguments go to
+The server offers 19 tools. Each one is a thin layer over sktime: arguments go to
 sktime under sktime's own names, and results, warnings and errors come back from
 sktime unchanged. What sktime cannot do, the server cannot do either.
 
@@ -8,8 +8,8 @@ For worked examples, see the {doc}`user-guide`.
 
 | Need | Tools |
 | :--- | :--- |
-| Discover | `query_registry`, `describe_component`, `list_available_data` |
-| Build and run | `instantiate`, `call_method`, `call_function`, `get_fitted_params`, `evaluate` |
+| Discover | `query_registry`, `describe_component` |
+| Build and run | `instantiate`, `call_method`, `call_function`, `evaluate` |
 | Data | `load_data`, `inspect_data`, `save_data` |
 | Output | `plot`, `export_code`, `save_model`, `load_model` |
 | Handles | `list_handles`, `release_handle` |
@@ -78,18 +78,17 @@ you trust.
 | `query` | Text to find in names and descriptions. |
 | `limit`, `offset` | Paging. The response has `total` and `has_more`. |
 
+`task="dataset"` lists what `load_data` can load: sktime's dataset loaders, such as
+`airline`, and its dataset classes, such as `Airline`. `options` are the arguments each one
+takes. Loaders have no tags, so a `tags` filter leaves only the classes. No dataset is
+loaded for this.
+
 ### `describe_component`
 
 Describes a class, a function or a handle: signature, parameters, tags, full
 documentation, import line, missing packages, and all public methods with their
 signatures. Pass `method` for the documentation of one method, for example
 `name="NaiveForecaster", method="predict_interval"`.
-
-### `list_available_data`
-
-Lists sktime's dataset loaders with the options each one takes, its dataset classes, and
-the data handles in memory. `is_demo=true` gives only datasets and `is_demo=false` only
-handles. No dataset is loaded for this.
 
 ## Build and run
 
@@ -109,6 +108,7 @@ This is how models are fitted, used and updated.
 {"handle": "model", "method": "predict_interval", "kwargs": {"coverage": [0.5, 0.9]}}
 {"handle": "model", "method": "update", "args": ["y_new"]}
 {"handle": "metric", "method": "__call__", "args": ["y_test", "y_pred"]}
+{"handle": "model", "method": "get_fitted_params"}
 ```
 
 Nothing is filled in. If sktime needs a horizon and none was given, you get sktime's
@@ -128,10 +128,6 @@ Calls a public sktime `function`, with the same arguments as `call_method`:
 
 If several sktime modules have a function of that name, the error lists the dotted paths
 to choose from.
-
-### `get_fitted_params`
-
-What an estimator learned in `fit`. `deep=false` leaves out nested estimators.
 
 ### `evaluate`
 
@@ -254,12 +250,17 @@ Runs any shell command with the rights of the account that runs the server. It i
 sandbox. Keep it on ask-every-time in your client, or disable it.
 ```
 
-It exists so that missing packages can be installed into the server's environment.
+It exists so that missing packages can be installed into the server's environment. Its
+description gives the exact command for that environment, so nobody has to search for it.
+
+If a model needs packages that are missing, `instantiate` names all of them together with
+the command. After the installation the model works without a restart. In kernel mode the
+command is for the kernel's environment.
 
 ## Resources
 
 | URI | Content |
 | :--- | :--- |
 | `sktime://tags` | All capability tags. |
-| `sktime://datasets` | The same as `list_available_data(is_demo=true)`. |
+| `sktime://datasets` | The same as `query_registry` with `task="dataset"`, without paging. |
 | `sktime://components/{name}` | The same as `describe_component`. |

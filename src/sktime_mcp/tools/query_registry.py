@@ -7,6 +7,7 @@ import difflib
 import inspect
 from typing import Any
 
+from sktime_mcp.registry.datasets import dataset_loaders
 from sktime_mcp.registry.interface import get_registry
 from sktime_mcp.tools._params import coerce_integer
 
@@ -29,6 +30,13 @@ def _public_names(kind: str, query: str | None) -> list[dict[str, Any]]:
     return found
 
 
+def _loaders(query: str | None) -> list[dict[str, Any]]:
+    """Dataset loaders whose name or summary contains ``query``, name matches first."""
+    words = (query or "").lower()
+    found = [e for e in dataset_loaders() if words in f"{e['name']} {e['summary']}".lower()]
+    return sorted(found, key=lambda e: words not in e["name"].lower())
+
+
 def query_registry_tool(
     task: str | None = None,
     tags: dict[str, Any] | None = None,
@@ -47,6 +55,9 @@ def query_registry_tool(
     Args:
         task: Filter by scitype (e.g., "forecaster", "classifier", "regressor",
               "transformer", "detector", "metric").
+              "dataset" gives everything load_data can load: sktime's dataset
+              loaders, which are functions and have no tags, and its registered
+              dataset classes. Each has ``options``, the arguments it takes.
               Set to "tag" or "tags" to query available capability tags,
               "function" for public functions, or "class" for public classes
               that are not in the registry.
@@ -171,9 +182,14 @@ def query_registry_tool(
         else:
             estimators = registry.get_all_estimators(task=task, tags=tags)
 
-        total = len(estimators)
-        page = estimators[offset : offset + limit]
-        results = [est.to_summary() for est in page]
+        # Loaders have no tags, so a tag filter never matches one.
+        loaders = _loaders(query) if task == "dataset" and not tags else []
+        found = loaders + estimators
+        total = len(found)
+        results = [
+            entry if isinstance(entry, dict) else entry.to_summary()
+            for entry in found[offset : offset + limit]
+        ]
 
         return {
             "success": True,

@@ -96,7 +96,28 @@ def evaluate_tool(
     assign_to: str | None = None,
     run_async: bool = False,
 ) -> dict[str, Any]:
-    """Score an estimator with the ``evaluate`` function for its type."""
+    """Cross-validate an estimator with sktime's ``evaluate`` function for its type.
+
+    Parameters
+    ----------
+    estimator, y, X : str
+        Handles.
+    cv : str, dict or int, optional
+        Splitter, as a handle or a spec.
+    scoring : str, dict or list, optional
+        Metric or metrics, as handles or specs. sktime's default if left out.
+    kwargs : dict, optional
+        Other arguments of sktime's function.
+    assign_to : str, optional
+        Name for the results table.
+    run_async : bool
+        Run in the background and return a ``job_id``.
+
+    Returns
+    -------
+    dict
+        sktime's table with one row per fold, and its handle, or ``error``.
+    """
     objects = {"y": y, "X": X, "cv": cv, "scoring": scoring}
     return execute(
         lambda: _evaluate(estimator, objects, kwargs or {}, assign_to),

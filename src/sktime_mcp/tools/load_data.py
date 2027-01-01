@@ -37,7 +37,9 @@ def _load_dataset(name: str, options: dict[str, Any], assign_to: Any) -> dict[st
         arguments = resolve_call(None, options, get_store())[2].code
         handle = calls.instantiate(f"{name}({arguments})")["handle"]
         return calls.call_method(handle, "load", assign_to=assign_to)
-    raise calls.CallError(f"sktime has no dataset '{name}'. list_available_data shows all of them.")
+    raise calls.CallError(
+        f"sktime has no dataset '{name}'. query_registry(task='dataset') shows all of them."
+    )
 
 
 def _object_types(cls: Any) -> list[str]:
@@ -207,7 +209,31 @@ def load_data_tool(
     assign_to: str | list[str] | None = None,
     run_async: bool = False,
 ) -> dict[str, Any]:
-    """Load a dataset, a file, or a kernel variable."""
+    """Load a dataset, a file or a kernel variable, without changing it.
+
+    Parameters
+    ----------
+    dataset, path, variable : str
+        The source. Exactly one of them.
+    columns : str or list of str, optional
+        Parquet only. A name gives a Series, a list gives a DataFrame.
+    freq : str, optional
+        Frequency of a DatetimeIndex in a parquet file, or ``"irregular"``. Required for
+        such a file, because parquet does not store it.
+    reader : str, optional
+        Another sktime reader for the file.
+    options : dict, optional
+        Arguments of the dataset loader or the reader.
+    assign_to : str or list of str, optional
+        Name for the data. A list unpacks a tuple such as ``y, X``.
+    run_async : bool
+        Load in the background and return a ``job_id``.
+
+    Returns
+    -------
+    dict
+        The handle and a description of the data, or ``error`` with what is missing.
+    """
     return execute(
         lambda: _load(dataset, path, variable, columns, freq, reader, options, assign_to),
         run_async=run_async,
