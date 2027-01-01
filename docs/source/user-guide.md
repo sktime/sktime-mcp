@@ -459,6 +459,9 @@ prepare the data in Python first, with the time in the index, and to save it wit
 `to_parquet`. It then loads that file and passes the frequency, such as `freq="MS"`,
 because parquet does not store it. See [`load_data`](tool-reference.md) for the rules.
 
+If you go back and forth between your own code and sktime, or if the data is large, use
+{doc}`kernel-mode`, where no file is needed.
+
 ### Running work in the background
 
 `call_method`, `call_function`, `evaluate`, and `load_data` accept **`run_async`**. The

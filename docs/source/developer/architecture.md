@@ -10,10 +10,11 @@ splitter or function in sktime works without a change here.
 
 | Layer | Modules | Responsibility |
 | :--- | :--- | :--- |
-| Protocol | `server.py`, `app.py`, `resources.py` | MCP over stdio and HTTP, schema validation, redaction, response size. |
+| Protocol | `server.py`, `app.py`, `resources.py`, `cli.py` | MCP over stdio and HTTP, schema validation, redaction, response size. |
 | Tools | `tools/` | One function per tool. `tools/catalog.py` holds names, schemas and descriptions. |
 | Core | `core/` | Handles, arguments, calls, results, history and jobs. |
 | Registry | `registry/` | What sktime offers, and where to import it from. |
+| Kernel | `kernel/` | Kernel mode. Optional. |
 
 ## How a call runs
 
@@ -41,6 +42,17 @@ from `sktime.registry.all_estimators`.
 `core/craft.py` passes extra names to sktime's `craft`. sktime 1.3 has a parameter for
 this. For older versions the module contains a small replacement.
 
+## Modes
+
+In standalone mode the store is a dictionary in the server process. In kernel mode
+`kernel/inside.py` replaces it, inside the kernel, with one that is backed by the
+kernel's variables, and the same tool functions run there. `kernel/client.py` is the
+server's side: it starts or attaches to the kernel, sends each call and reports a kernel
+that died. Tools that use no handles (`query_registry` and `run_command`) always run in
+the server.
+
+See {doc}`../kernel-mode` for how to use it.
+
 ## Concurrency
 
 - Calls that collect warnings or draw run one at a time, because Python's warning filters
@@ -62,6 +74,8 @@ The boundary is **the user account that runs the server**, not a sandbox.
   clients you trust with this.
 - **Names:** `describe_component` and `call_function` only import public sktime modules,
   never a module a client names.
+- **Kernel mode:** the kernel listens on local ports. Requests are signed with a key from
+  the connection file, which only your account can read.
 - **Logs and errors:** credentials are masked before anything is logged or returned.
 
 The execution trust boundary is tracked in

@@ -73,6 +73,19 @@ Core
    :undoc-members:
    :show-inheritance:
 
+Kernel mode
+-----------
+
+.. automodule:: sktime_mcp.kernel.client
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sktime_mcp.kernel.inside
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Configuration
 -------------
 

@@ -163,6 +163,7 @@ Give exactly one source:
 | :--- | :--- |
 | `dataset` | An sktime dataset, by loader name (`airline`) or class (`Airline`). `options` holds the loader's arguments, such as `{"name": "ArrowHead", "split": "train"}`. Plain strings in `options` are always text. |
 | `path` | A `.parquet` file, or a format with an sktime reader: `.ts`, `.tsf`, `.arff` and UCR `.tsv`. `reader` names another sktime reader, such as `load_from_long_to_dataframe`. |
+| `variable` | Kernel mode only: a variable of the shared kernel. |
 
 **Your own data goes through parquet.** Prepare it in Python first, so that you decide how
 gaps and duplicates are handled:
@@ -186,7 +187,8 @@ DataFrame:
 {"path": "/data/sales.parquet", "columns": ["price", "promo"], "freq": "MS", "assign_to": "X"}
 ```
 
-CSV, Excel, SQL and URLs are not read. Load those with pandas and save parquet.
+CSV, Excel, SQL and URLs are not read. Load those with pandas and save parquet. In kernel
+mode you can skip the file and pass the variable.
 
 ### `inspect_data`
 
@@ -220,7 +222,7 @@ returns the image. `args` and `kwargs` are those of the function:
 
 Writes the steps that led to `handle` as a Python script with its imports. It is plain
 sktime code that runs without the server. Steps the handle does not depend on are left
-out.
+out. In kernel mode the code you ran in the kernel is part of the script.
 
 ### `save_model` and `load_model`
 
@@ -232,7 +234,7 @@ saved outside the server. Saved models are pickles, so only load files you trust
 ## Handles
 
 `list_handles` shows every stored object with its type and shape. `release_handle` frees
-one. At most `SKTIME_MCP_MAX_DATA_HANDLES` data handles and 100 other
+one. In standalone mode at most `SKTIME_MCP_MAX_DATA_HANDLES` data handles and 100 other
 objects are kept. Beyond that the least recently used ones are dropped, and using one
 says that it was evicted.
 

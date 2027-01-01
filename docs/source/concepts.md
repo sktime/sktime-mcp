@@ -24,6 +24,9 @@ When you ask the assistant to load a dataset or create a model, the server creat
 ### Memory Management
 Because these objects stay in memory to support follow-up questions, you can tell the assistant to "clear the session" or "release the data" when you are finished to free up system resources.
 
+Where the objects live depends on the mode. By default the server keeps them to itself. In
+{doc}`kernel-mode` they are variables of a Python kernel that your own code can use too.
+
 ## sktime Does the Work
 
 A tool call does what the same line of sktime code would do. Arguments have sktime's
@@ -85,7 +88,8 @@ permissions. See {doc}`developer/architecture` for the full boundary.
 
 ### From Conversation to Code
 `export_code` writes the steps behind a result as a Python script: loading, splitting,
-fitting and predicting, in plain sktime code that runs without the server.
+fitting and predicting, in plain sktime code that runs without the server. In kernel mode
+the script includes the code that was run in the kernel.
 
 The script does not pin package versions, and it reads data files from where they were.
 Use `save_data` for data and predictions, `save_model` for a fitted estimator, and record

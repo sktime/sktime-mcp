@@ -36,6 +36,7 @@ Depending on your use case, you may choose to install specific dependency groups
 | Extra | Description |
 | :--- | :--- |
 | `forecasting` | Extended forecasting models (Prophet, TBATS, StatsForecast). |
+| `kernel` | {doc}`kernel-mode`: share a Python kernel with your own code. |
 | `mlflow` | Integration with MLflow for model persistence. |
 | `dl` | Deep learning models (TensorFlow, PyTorch). |
 

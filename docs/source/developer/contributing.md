@@ -53,9 +53,11 @@ Since the MCP server is heavily asynchronous, many tests use `pytest-asyncio`. E
 ## Project Structure
 
 - `src/sktime_mcp/server.py`: MCP handlers, validation and response size.
+- `src/sktime_mcp/cli.py`: The command line.
 - `src/sktime_mcp/tools/`: One function per tool. `catalog.py` has the schemas.
 - `src/sktime_mcp/core/`: Handles, arguments, calls to sktime, history and jobs.
 - `src/sktime_mcp/registry/`: What sktime offers, and where to import it from.
+- `src/sktime_mcp/kernel/`: Kernel mode.
 
 Before you add a branch for one estimator type, a default value or a data fix, check
 whether sktime can decide it. `tests/test_mirror.py` compares tool calls with direct
