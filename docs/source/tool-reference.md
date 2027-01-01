@@ -189,8 +189,11 @@ The full result is also registered as a **data handle** and returned as
 to the train/test handles, `save_data` it to a file, `inspect_data` it, or score
 it with `call_method` on a metric, e.g.
 `{"y_true_data_handle": "<test handle>", "y_pred_data_handle": "<prediction_handle>"}`.
-Interval/quantile handles hold the flattened columns of the JSON response
-(e.g. `Coverage_0.9_lower`); a `predict_proba` handle holds `<var>_mean`,
+Interval and quantile handles use the same flat column names as the JSON response
+(e.g. `Coverage_0.9_lower`). When you pass one as `y_pred_data_handle` to an
+interval or quantile metric, `call_method` restores the original column levels
+for scoring without changing the stored forecast.
+A `predict_proba` handle holds `<var>_mean`,
 `<var>_var` and `<var>_0.05` / `<var>_0.5` / `<var>_0.95`. When the JSON is truncated (over 500 rows) the
 handle still holds the complete forecast. For `run_async`, the handle is in the
 job result.

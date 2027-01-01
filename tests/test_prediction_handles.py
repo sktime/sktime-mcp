@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 from sktime.forecasting.naive import NaiveForecaster
 from sktime.performance_metrics.forecasting import MeanAbsolutePercentageError
+from sktime.performance_metrics.forecasting.probabilistic import EmpiricalCoverage, PinballLoss
 
 import sktime_mcp.runtime.executor as executor_module
 from sktime_mcp.runtime.executor import get_executor
@@ -243,3 +244,37 @@ def test_prediction_handle_plots_saves_and_scores(split, forecaster, released, t
     mape = scored["result"]
     assert isinstance(mape, float)
     assert 0.0 < mape < 1.0
+
+
+@pytest.mark.parametrize(
+    "mode,extra,metric_cls",
+    [
+        ("predict_interval", {"coverage": [0.9, 0.7]}, EmpiricalCoverage),
+        ("predict_quantiles", {"alpha": [0.9, 0.1]}, PinballLoss),
+        ("predict_interval", {"coverage": 0.9}, PinballLoss),
+    ],
+)
+def test_probabilistic_handle_scoring(
+    split: dict, forecaster: str, released: list[str], mode: str, extra: dict, metric_cls: type
+) -> None:
+    """Scoring matches native sktime and leaves the flat prediction handle unchanged."""
+    executor = get_executor()
+    pred = _predict(forecaster, released, mode=mode, **extra)["prediction_handle"]
+    stored = executor._data_handles[pred]["y"].copy()
+    model = executor._handle_manager.get_instance(forecaster)
+    native = getattr(model, mode)(fh=list(range(1, HORIZON + 1)), **extra)
+    expected = metric_cls()(executor._data_handles[split["test"]]["y"], native)
+
+    metric = executor._handle_manager.create_handle(metric_cls.__name__, metric_cls(), {})
+    try:
+        scored = executor.call_method(
+            handle_id=metric,
+            method_name="__call__",
+            kwargs={"y_true_data_handle": split["test"], "y_pred_data_handle": pred},
+        )
+    finally:
+        executor._handle_manager.release_handle(metric)
+
+    assert scored["success"], scored
+    assert scored["result"] == pytest.approx(expected)
+    pd.testing.assert_frame_equal(executor._data_handles[pred]["y"], stored)
