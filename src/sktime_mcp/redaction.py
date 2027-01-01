@@ -34,7 +34,7 @@ _CREDENTIAL_KEY_PATTERN = re.compile(
 _PAIR_SEPARATORS = re.compile(r"([&;])")
 _URL_PATTERN = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>\"']+")
 _USERINFO_PATTERN = re.compile(r"(://)([^/?#\s]*@)")
-_KEY_WORD = re.compile(r"\S*\w\S*")
+_WORD_CHAR = re.compile(r"\w")
 
 
 def is_credential_key(key: Any) -> bool:
@@ -54,7 +54,7 @@ def _redact_pairs(text: str) -> str:
         if part in ("&", ";") or "=" not in part:
             continue
         key, _, _value = part.partition("=")
-        words = _KEY_WORD.findall(key)
+        words = [w for w in key.split() if _WORD_CHAR.search(w)]
         if words and is_credential_key(unquote_plus(words[-1])):
             parts[i] = f"{key}={MASK}"
     return "".join(parts)
