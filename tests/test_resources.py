@@ -76,7 +76,7 @@ def test_tags_resource_surfaces_tool_failure(monkeypatch):
 async def test_datasets_resource_matches_tool():
     body = await _read_json("sktime://datasets")
     assert body == list_available_data_tool(is_demo=True)
-    assert "airline" in body["system_demos"]["forecasting"]
+    assert "airline" in body["datasets"]
 
 
 async def test_component_resource_matches_tool():
@@ -87,7 +87,7 @@ async def test_component_resource_matches_tool():
 
 async def test_unknown_component_is_an_error():
     error = await _read_error("sktime://components/NoSuchForecaster")
-    assert "Unknown component class" in error.message
+    assert "no public name" in error.message
 
 
 @pytest.mark.parametrize(

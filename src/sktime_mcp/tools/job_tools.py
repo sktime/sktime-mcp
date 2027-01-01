@@ -7,37 +7,10 @@ Provides tools for checking job status, listing jobs, and cancelling jobs.
 import logging
 from typing import Any
 
-from sktime_mcp.runtime.jobs import JobStatus, get_job_manager
+from sktime_mcp.core.jobs import JobStatus, get_job_manager
 from sktime_mcp.tools._params import coerce_integer
 
 logger = logging.getLogger(__name__)
-
-# Per-fold rows kept inline in a job-status response. A completed evaluate
-# job can hold hundreds of folds (observed: 120 folds ≈ 15k tokens), and
-# embedding them all floods the MCP client's context.
-_MAX_FOLD_RESULTS_IN_STATUS = 10
-
-
-def _compact_result(result: Any, max_folds: int) -> Any:
-    """Truncate oversized fold_results inside a job result payload.
-
-    The aggregate metrics/summary are always kept intact; only the
-    per-fold rows are capped, with an explicit truncation marker.
-    """
-    if not isinstance(result, dict):
-        return result
-    folds = result.get("fold_results")
-    if not isinstance(folds, list) or len(folds) <= max_folds:
-        return result
-    return {
-        **result,
-        "fold_results": folds[:max_folds],
-        "fold_results_truncated": {
-            "shown": max_folds,
-            "total": len(folds),
-            "note": "metrics and summary cover all folds; rerun evaluate for full per-fold rows",
-        },
-    }
 
 
 def check_job_status_tool(job_id: str) -> dict[str, Any]:
@@ -48,7 +21,7 @@ def check_job_status_tool(job_id: str) -> dict[str, Any]:
         job_id: Job ID to check
 
     Returns:
-        Dictionary with job status and progress information
+        Dictionary with the job's status, and its result once it has finished
     """
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)
@@ -59,12 +32,7 @@ def check_job_status_tool(job_id: str) -> dict[str, Any]:
             "error": f"Job '{job_id}' not found",
         }
 
-    job_dict = job.to_dict()
-    job_dict["result"] = _compact_result(job_dict.get("result"), _MAX_FOLD_RESULTS_IN_STATUS)
-    return {
-        "success": True,
-        **job_dict,
-    }
+    return {"success": True, **job.to_dict()}
 
 
 def list_jobs_tool(
@@ -128,13 +96,6 @@ def list_jobs_tool(
     total = job_manager.count_jobs(status=status_filter)
     jobs = job_manager.list_jobs(status=status_filter, limit=limit, offset=offset)
 
-    job_dicts = []
-    for job in jobs:
-        job_dict = job.to_dict()
-        # the list view is an overview — drop per-fold rows entirely
-        job_dict["result"] = _compact_result(job_dict.get("result"), 0)
-        job_dicts.append(job_dict)
-
     return {
         "success": True,
         "count": len(jobs),
@@ -142,7 +103,7 @@ def list_jobs_tool(
         "offset": offset,
         "limit": limit,
         "has_more": offset + len(jobs) < total,
-        "jobs": job_dicts,
+        "jobs": [job.to_dict(include_result=False) for job in jobs],
     }
 
 

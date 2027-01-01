@@ -48,6 +48,11 @@ class Step:
     imports: set[str] = field(default_factory=set)
     # Code the agent or person ran in the shared kernel, kept as written.
     own_code: bool = False
+    failed: bool = False
+
+    def touches(self, name: str) -> bool:
+        """Whether this step makes ``name``, or might change it."""
+        return name in self.assigns | self.changes or (self.own_code and name in self.uses)
 
 
 class History:
@@ -85,18 +90,22 @@ class History:
             )
         )
 
-    def add_own_code(self, code: str) -> None:
+    def add_own_code(self, code: str, failed: bool = False) -> None:
         """Record code that was run in the shared kernel outside the tools."""
         try:
             tree = ast.parse(code)
         except SyntaxError:  # IPython magics and shell commands
-            self.add(Step(code, own_code=True))
+            self.add(Step(code, own_code=True, failed=failed))
             return
         loads, stores = set(), set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Name):
                 (loads if isinstance(node.ctx, ast.Load) else stores).add(node.id)
-        self.add(Step(code, set(), stores, loads, own_code=True))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stores.add(node.name)
+            elif isinstance(node, ast.alias):
+                stores.add((node.asname or node.name).split(".")[0])
+        self.add(Step(code, set(), stores, loads, own_code=True, failed=failed))
 
     def clear(self) -> None:
         """Forget all steps."""
@@ -107,6 +116,9 @@ class History:
         """The steps that ``handle`` depends on, in the order they ran."""
         with self._guard:
             steps = list(self._steps)
+        # Nothing after the last step that mentions the handle can matter to it.
+        while steps and not steps[-1].touches(handle):
+            steps.pop()
         needed, kept = {handle}, []
         for step in reversed(steps):
             # The agent's own code can have effects that its text does not show,
@@ -139,10 +151,13 @@ class History:
         body = []
         for step in steps:
             if step.own_code:
+                reason = "raised an error" if step.failed else None
                 try:
                     ast.parse(step.code)
                 except SyntaxError:
-                    warnings.append("Some cells use IPython syntax and were commented out.")
+                    reason = reason or "use IPython syntax"
+                if reason:
+                    warnings.append(f"Some cells {reason} and were commented out.")
                     body.append("\n".join(f"# {line}" for line in step.code.splitlines()))
                     continue
             body.append(step.code.strip())

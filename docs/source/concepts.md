@@ -16,22 +16,30 @@ The system queries the `sktime` registry in real-time, ensuring your assistant a
 To allow for complex, multi-turn conversations, the server maintains a stateful runtime. This is managed through **Handles**.
 
 ### How it works for you
-When you ask the assistant to load a dataset or create a model, the server creates that object in memory and assigns it a "handle" (a unique ID).
-- You don't need to track these IDs yourself.
+When you ask the assistant to load a dataset or create a model, the server creates that object in memory and gives it a "handle", which is a name such as `y_train`.
+- You don't need to track these names yourself.
 - You can refer to objects naturally: *"Use the model we just created"* or *"Run that forecast on the sales data I loaded earlier."*
 - The assistant manages the handles behind the scenes to ensure your requests are executed on the correct objects.
 
 ### Memory Management
 Because these objects stay in memory to support follow-up questions, you can tell the assistant to "clear the session" or "release the data" when you are finished to free up system resources.
 
+Where the objects live depends on the mode. By default the server keeps them to itself. In
+{doc}`kernel-mode` they are variables of a Python kernel that your own code can use too.
+
+## sktime Does the Work
+
+A tool call does what the same line of sktime code would do. Arguments have sktime's
+names and go to sktime unchanged. Nothing is filled in, and errors and warnings are
+sktime's own. Data is loaded as it is: if its frequency is missing, you are asked for it.
+
 ## Asynchronous Background Jobs
 
 Time-series work can be computationally intensive. If a task (like training a deep learning model) will take a long time, you can ask the assistant to **run it in the background**.
 
-Under the hood this is a single flag — `run_async: true` — accepted by the four
-tools that can be slow: `fit`, `predict`, `evaluate`, and `load_data_source`.
-There are no separate "async" tools. The call returns a **job ID** straight away
-instead of a result.
+Under the hood this is a single flag, `run_async: true`, accepted by the four
+tools that can be slow: `call_method`, `call_function`, `evaluate`, and `load_data`.
+The call returns a **job ID** straight away instead of a result.
 
 - This allows you to continue the conversation while the model trains.
 - You can ask for a status update at any time: *"Is the model training finished yet?"* — the assistant checks the job for you.
@@ -79,11 +87,10 @@ isolation. A container can reduce access when configured with limited mounts and
 permissions. See {doc}`developer/architecture` for the full boundary.
 
 ### From Conversation to Code
-`export_code` reconstructs an estimator or pipeline from its stored specification,
-or emits a loader for a saved model. `include_fit_example=true` adds an example for
-a built-in dataset. It does not record the whole conversation, custom data loading,
-cleaning decisions, fitted weights or the Python environment.
+`export_code` writes the steps behind a result as a Python script: loading, splitting,
+fitting and predicting, in plain sktime code that runs without the server. In kernel mode
+the script includes the code that was run in the kernel.
 
-Use `save_data` for data and predictions, `save_model` for a fitted estimator, and
-record package versions plus the steps needed to reproduce your analysis. Review
-and run exported code in the environment where you intend to use it.
+The script does not pin package versions, and it reads data files from where they were.
+Use `save_data` for data and predictions, `save_model` for a fitted estimator, and record
+the package versions when you need to reproduce an analysis exactly.

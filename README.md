@@ -22,7 +22,18 @@ This MCP is **not** just documentation or static code analysis. It is a **semant
 
 2. **Registry-First** - Instead of `File → Class → Infer Relationships`, we do `Registry → Semantics → Execution`.
 
-3. **Minimal MCP Surface** - Exposes only what an LLM needs: Discovery, Description, Instantiation, Execution, and model persistence.
+3. **A Mirror of sktime** - A tool call does what the same line of sktime code does, for every public class, method and function. Arguments keep sktime's names, nothing is filled in, and errors are sktime's own.
+
+> **Coming from 0.1?** Version 0.2 replaces the old tools. The [changelog](https://sktime-mcp.readthedocs.io/en/latest/changelog.html) shows the new call for each of them.
+
+### How It Works
+
+A tool call is checked, turned into Python objects, and passed to sktime. The result is kept under a name, its handle, and the step is recorded as the line of Python code you would have written.
+
+- **Standalone mode** (default): the server keeps the objects. Your own data comes in, and results go out, through files.
+- **Kernel mode**: the tools and your own code share one Python kernel, and handles are its variables. Start it with `sktime-mcp --kernel` (needs the `kernel` extra).
+
+See [Architecture](https://sktime-mcp.readthedocs.io/en/latest/developer/architecture.html) for the design.
 
 ## 🛠️ Installation
 
@@ -40,7 +51,7 @@ uvx sktime-mcp --help
 ```bash
 pip install sktime-mcp
 
-# With optional extras (SQL, forecasting models, file formats)
+# With optional extras (more forecasting models)
 pip install "sktime-mcp[all]"
 ```
 
@@ -181,9 +192,8 @@ You can configure the server's behavior at runtime using environment variables:
 
 - `SKTIME_MCP_MAX_RESPONSE_TOKENS`: Maximum tokens allowed per tool response (e.g., `10000`). If a response exceeds this limit, the largest lists/dicts/strings in the result are capped (keeping the first entries) so the response stays valid JSON, and a `truncated` object describes what was cut. Set to `0` (default) for unlimited.
 - `SKTIME_MCP_LOG_LEVEL`: Server logging verbosity level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Defaults to `WARNING`.
-- `SKTIME_MCP_AUTO_FORMAT`: Enables or disables automatic time-series formatting during data loading.
 - `SKTIME_MCP_JOB_MAX_AGE_HOURS`: Hours a finished background job is kept before cleanup (minimum `1`; running and pending jobs are never pruned). Defaults to `24`.
-- `SKTIME_MCP_MAX_HORIZON`: Maximum forecast horizon (steps) a `predict`, `split_data`, or `evaluate` call may request; larger horizons are rejected before any computation. Defaults to `10000`.
+- `SKTIME_MCP_MODE`: `standalone` (default) keeps objects in the server, `kernel` shares a Python kernel with your own code.
 
 ### Connecting from an LLM Client
 
@@ -215,7 +225,7 @@ The server uses stdio transport by default, compatible with Claude Desktop, Clau
   "mcpServers": {
     "sktime": {
       "command": "uvx",
-      "args": ["sktime-mcp[forecasting,sql]"]
+      "args": ["--from", "sktime-mcp[forecasting]", "sktime-mcp"]
     }
   }
 }
@@ -265,15 +275,15 @@ The server can be configured via environment variables:
 |----------------------|-------------|---------|
 | `SKTIME_MCP_LOG_LEVEL` | Logging verbosity (e.g. `INFO`, `DEBUG`, `WARNING`). `INFO` logs redacted tool arguments and a one-line result summary; `DEBUG` adds the redacted result body. Credentials (passwords, tokens, API keys) are masked and long strings / inline data are truncated before logging. | `"WARNING"` |
 | `SKTIME_MCP_LOG_PATH` | Optional file path to output logs to in addition to stderr | (None) |
-| `SKTIME_MCP_AUTO_FORMAT` | Automatically format time series data on load (`true`/`false`) | `"true"` |
+| `SKTIME_MCP_MODE` | `standalone`, or `kernel` to share a Python kernel with your own code (needs the `kernel` extra) | `"standalone"` |
+| `SKTIME_MCP_KERNEL_CONNECTION_FILE` | Jupyter connection file of a running kernel to attach to; selects kernel mode | (None) |
 | `SKTIME_MCP_JOB_MAX_AGE_HOURS` | Hours a finished job is kept; minimum `1`; running/pending jobs are never removed | `24` |
 | `SKTIME_MCP_JOB_CLEANUP_INTERVAL` | Seconds between cleanup checks; minimum `1` | `3600` |
 | `SKTIME_MCP_HTTP_TOKEN` | Bearer token required by the HTTP/SSE app | (None, app refuses to start) |
 | `SKTIME_MCP_HTTP_INSECURE` | Allow the HTTP/SSE app to start without a token (`true`/`false`) | `"false"` |
 | `SKTIME_MCP_HTTP_ALLOWED_HOSTS` | Comma-separated `Host` header values the HTTP/SSE app accepts (DNS-rebinding protection) | `"127.0.0.1,127.0.0.1:*,localhost,localhost:*"` |
 | `SKTIME_MCP_HTTP_ALLOWED_ORIGINS` | Comma-separated `Origin` values the HTTP/SSE app accepts, also used as the CORS allow-list | (None) |
-| `SKTIME_MCP_MAX_HORIZON` | Maximum forecast horizon (steps) for `predict` / `split_data` / `evaluate`; larger requests are rejected up front | `10000` |
-| `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before eviction; minimum `1` | `50` |
+| `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before the least recently used one is dropped (standalone mode); minimum `1` | `50` |
 | `SKTIME_MCP_MAX_RESPONSE_TOKENS` | Response token budget; `0` means unlimited | `0` |
 
 Integer settings are validated on every read. Invalid values produce a warning and use the default.
@@ -282,22 +292,34 @@ Integer settings are validated on every read. Invalid values produce a warning a
 
 The full tool reference is in the project documentation: https://sktime-mcp.readthedocs.io/en/latest/
 
-| Need | Tool options | Rough explanation |
+| Need | Tools | What they do |
 | --- | --- | --- |
-| Discover what sktime can do | `list_available_data`, `query_registry`, `describe_component` | Find demo data, estimators, tags, and component details. |
-| Bring data into the session | `load_data_source`, `inspect_data`, `transform_data`, `split_data`, `save_data` | Load files, inline data, SQL, or URLs into handles; inspect, clean, split, and persist them. |
-| Build and run models | `instantiate`, `fit`, `predict`, `update`, `get_fitted_params`, `call_method` | Create sktime estimators or pipelines, fit them, forecast, update, or call native methods. |
-| Evaluate and reproduce | `evaluate`, `export_code`, `save_model`, `load_model` | Cross-validate, generate Python code, and persist fitted models. |
-| Manage runtime state | `list_handles`, `release_handle`, `release_data_handle`, `list_jobs`, `check_job_status`, `cancel_job` | See what is in memory, clean it up, and track async work. |
+| Discover what sktime can do | `query_registry`, `describe_component`, `list_available_data` | Find estimators, functions, tags and datasets, and read their documentation. |
+| Bring data into the session | `load_data`, `inspect_data`, `save_data` | Load datasets and files without changing them, look at them, and save results. |
+| Build and run models | `instantiate`, `call_method`, `call_function`, `get_fitted_params` | Create any sktime object, and call any of its methods or any sktime function. |
+| Evaluate and reproduce | `evaluate`, `export_code`, `save_model`, `load_model` | Cross-validate, export the session as a script, and keep fitted models. |
+| Visualize | `plot` | Draw with sktime's plotting functions. |
+| Manage state | `list_handles`, `release_handle`, `list_jobs`, `check_job_status`, `cancel_job` | See what is in memory, free it, and follow background work. |
+| Repair the environment | `run_command` | Runs any shell command, keep it on ask-every-time. |
 
-The practical mental model is simple: prompts create tool calls, tool calls create handles, and handles let later prompts continue the workflow.
+Tool calls create objects under names, called handles, and later calls use those names:
+
+```text
+load_data(dataset="airline", assign_to="y")
+instantiate(spec="Detrender() * NaiveForecaster(sp=12)", assign_to="model")
+call_method(handle="model", method="fit", args=["y"], kwargs={"fh": [1, 2, 3]})
+call_method(handle="model", method="predict", assign_to="y_pred")
+export_code(handle="y_pred")
+```
+
+Your own data comes in as a parquet file, exactly as you saved it. In [kernel mode](https://sktime-mcp.readthedocs.io/en/latest/kernel-mode.html) the tools and your own code share one Python kernel, and no file is needed.
 
 ## 🔄 Example LLM Flows
 
 See the [User Guide](https://sktime-mcp.readthedocs.io/en/latest/user-guide.html) for end-to-end workflow examples, including:
 - Discovering sktime coverage
-- Retail forecasting and saving results
-- Cleaning messy business data
+- Comparing models, forecasting and exporting the code
+- Working with messy business data
 - Time-series classification
 
 ## 📁 Project Structure
@@ -305,14 +327,13 @@ See the [User Guide](https://sktime-mcp.readthedocs.io/en/latest/user-guide.html
 ```
 sktime-mcp/
 ├── src/sktime_mcp/
-│   ├── server.py           # MCP server entry point
-│   ├── registry/           # Registry interface & tag resolver
-│   ├── composition/        # Pipeline composition validator
-│   ├── runtime/            # Execution engine, handle & job management
-│   ├── data/               # Data adapters (file, pandas, SQL, URL)
-│   └── tools/              # MCP tool implementations
+│   ├── server.py           # MCP handlers
+│   ├── cli.py              # Command line
+│   ├── tools/              # One function per tool, and the tool catalogue
+│   ├── core/               # Handles, arguments, calls to sktime, history, jobs
+│   ├── registry/           # What sktime offers
+│   └── kernel/             # Kernel mode
 ├── docs/                   # Sphinx documentation source
-├── examples/               # Usage examples
 ├── tests/                  # Test suite
 ├── Dockerfile              # Multi-stage container build
 ├── docker-compose.yml      # Compose service definition

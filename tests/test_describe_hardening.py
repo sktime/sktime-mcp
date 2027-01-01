@@ -46,14 +46,14 @@ def test_import_of_non_baseobject_dotted_path_is_rejected():
 def test_non_string_name_is_structured_error(bad_name):
     result = describe_component_tool(bad_name)
     _assert_structured_error(result)
-    assert "non-empty string" in result["error"]
+    assert "name of an sktime class" in result["error"]
 
 
 @pytest.mark.parametrize("empty", ["", "   "])
 def test_empty_name_is_structured_error(empty):
     result = describe_component_tool(empty)
     _assert_structured_error(result)
-    assert "non-empty string" in result["error"]
+    assert "name of an sktime class" in result["error"]
 
 
 def test_misspelt_name_gets_did_you_mean():
@@ -81,7 +81,6 @@ def test_registry_name_still_works_with_parameters():
     assert result["module"].endswith(".NaiveForecaster")
     assert set(result["parameters"]) >= {"strategy", "sp", "window_length"}
     assert result["parameters"]["strategy"]["default"] == "last"
-    assert result["hyperparameters"] == result["parameters"]
     assert "tags" in result and "tag_explanations" in result and "docstring" in result
 
 

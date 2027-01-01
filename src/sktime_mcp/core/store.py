@@ -76,7 +76,7 @@ class HandleStore:
 
     # -- what a kernel-backed store replaces ------------------------------
 
-    def _visible(self, name: str) -> bool:
+    def _known(self, name: str) -> bool:
         return name in self._objects
 
     def _touch(self, name: str) -> None:
@@ -99,12 +99,16 @@ class HandleStore:
         return self._max_data or settings.max_data_handles
 
     def __contains__(self, name: object) -> bool:
-        return isinstance(name, str) and self._visible(name)
+        return isinstance(name, str) and self._known(name)
+
+    def can_use(self, name: object) -> bool:
+        """Whether ``name`` can be asked for. In a kernel that includes functions and classes."""
+        return isinstance(name, str) and self._known(name)
 
     def get(self, name: str) -> Any:
         """Return the object called ``name`` or raise ``HandleError``."""
         with self._guard:
-            if name not in self:
+            if not self.can_use(name):
                 raise HandleError(self.describe_missing(name))
             self._touch(name)
             return self._objects[name]
@@ -141,7 +145,7 @@ class HandleStore:
     def release(self, name: str) -> None:
         """Forget ``name``. The object is freed once nothing else uses it."""
         with self._guard:
-            if name not in self:
+            if not self.can_use(name):
                 raise HandleError(self.describe_missing(name))
             obj = self._objects.pop(name)
             self._created.pop(name, None)

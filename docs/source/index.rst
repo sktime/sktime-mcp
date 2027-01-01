@@ -13,8 +13,8 @@ The Semantic Engine for Time-Series with Large Language Models.
 
 `sktime-mcp` is a Model Context Protocol (MCP) server that exposes the full power of the `sktime` ecosystem to AI assistants. It provides a stateful runtime for discovering, instantiating, and executing time-series workflows — forecasting, classification, regression, transformation, detection, and splitting.
 
-Forecasting is the most polished path today; the other scitypes are reachable through
-generic instantiation and ``call_method``. See :doc:`tool-reference` for what is available.
+Every public sktime class, method and function can be used, for all types of estimators and
+under sktime's own names. See :doc:`tool-reference` for what is available.
 
 .. toctree::
    :maxdepth: 2
@@ -31,6 +31,8 @@ generic instantiation and ``call_method``. See :doc:`tool-reference` for what is
 
    user-guide
    tool-reference
+   kernel-mode
+   changelog
 
 .. toctree::
    :maxdepth: 2

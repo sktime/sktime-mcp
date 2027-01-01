@@ -8,12 +8,14 @@ import pytest
 import sktime.registry
 import sktime.registry._craft as craft_module
 
-from sktime_mcp.runtime.executor import _craft_with_libraries
+from sktime_mcp.core.craft import craft
+
+NP = {"np": np}
 
 
 def test_modern_craft_does_not_patch_registry():
     original = craft_module.all_estimators
-    instance = _craft_with_libraries("CurveFitForecaster(function=np.exp)")
+    instance = craft("CurveFitForecaster(function=np.exp)", NP)
     assert instance.get_params()["function"] is np.exp
     assert craft_module.all_estimators is original
 
@@ -28,7 +30,7 @@ def test_legacy_craft_restores_registry_on_error(monkeypatch):
 
     monkeypatch.setattr(sktime.registry, "craft", legacy_craft)
     with pytest.raises(ValueError, match="invalid constructor"):
-        _craft_with_libraries("bad")
+        craft("bad", NP)
     assert craft_module.all_estimators is original
 
 
@@ -49,9 +51,9 @@ def test_legacy_craft_calls_are_serialized_and_restore_cached_list(monkeypatch):
 
     monkeypatch.setattr(sktime.registry, "craft", legacy_craft)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(_craft_with_libraries, "first")
+        first = pool.submit(craft, "first", NP)
         assert started.wait(5)
-        second = pool.submit(_craft_with_libraries, "second")
+        second = pool.submit(craft, "second", NP)
         release.set()
         assert first.result(timeout=5) is second.result(timeout=5) is np
 

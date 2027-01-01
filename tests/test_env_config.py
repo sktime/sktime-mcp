@@ -21,7 +21,7 @@ import pytest
 
 from sktime_mcp import server
 from sktime_mcp.config import settings
-from sktime_mcp.runtime.jobs import JobManager, JobStatus
+from sktime_mcp.core.jobs import JobInfo, JobManager, JobStatus
 
 # ---------------------------------------------------------------------------
 # Settings: integer env parsing
@@ -85,11 +85,9 @@ def test_server_has_no_import_time_int_constants():
 
 def _add_job(jm: JobManager, status: JobStatus, age_hours: float) -> str:
     """Create a job with the given status whose timestamps are age_hours old."""
-    job_id = jm.create_job("fit", "handle")
-    job = jm.jobs[job_id]
     stamp = datetime.now() - timedelta(hours=age_hours)
-    job.status = status
-    job.created_at = stamp
+    job_id = f"{status.value}-{age_hours}"
+    job = jm.jobs[job_id] = JobInfo(job_id, "call_method", "", stamp, status)
     if status is not JobStatus.PENDING:
         job.start_time = stamp
     if status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
@@ -119,7 +117,6 @@ def test_cleanup_old_jobs_skips_running_and_pending_jobs():
     fresh_completed = _add_job(jm, JobStatus.COMPLETED, age_hours=1)
     old_running = _add_job(jm, JobStatus.RUNNING, age_hours=48)
     old_pending = _add_job(jm, JobStatus.PENDING, age_hours=48)
-    jm._tasks[old_running] = object()  # a live task reference must survive too
 
     removed = jm.cleanup_old_jobs(max_age_hours=24)
 
@@ -127,7 +124,6 @@ def test_cleanup_old_jobs_skips_running_and_pending_jobs():
     assert set(jm.jobs) == {fresh_completed, old_running, old_pending}
     for job_id in (old_completed, old_failed, old_cancelled):
         assert jm.get_job(job_id) is None
-    assert old_running in jm._tasks
 
 
 def test_cleanup_old_jobs_ages_by_end_time_not_created_at():

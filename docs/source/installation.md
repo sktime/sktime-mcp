@@ -10,7 +10,7 @@ This guide covers the steps required to install `sktime-mcp` for both end-users 
 
 ## Standard Installation
 
-The recommended way to install `sktime-mcp` is via pip or uv. The `[all]` extra installs the bundled optional file-format, database and forecasting dependencies. Individual estimators can still require additional packages; check their dependency hints before use.
+The recommended way to install `sktime-mcp` is via pip or uv. The `[all]` extra installs the bundled optional forecasting dependencies. Individual estimators can still require additional packages; check their dependency hints before use.
 
 ### Using pip
 ```bash
@@ -36,8 +36,7 @@ Depending on your use case, you may choose to install specific dependency groups
 | Extra | Description |
 | :--- | :--- |
 | `forecasting` | Extended forecasting models (Prophet, TBATS, StatsForecast). |
-| `sql` | Support for loading data from SQL databases (PostgreSQL, MySQL). |
-| `files` | Support for Excel and Parquet file formats. |
+| `kernel` | {doc}`kernel-mode`: share a Python kernel with your own code. |
 | `mlflow` | Integration with MLflow for model persistence. |
 | `dl` | Deep learning models (TensorFlow, PyTorch). |
 

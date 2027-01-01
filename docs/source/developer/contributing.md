@@ -52,14 +52,16 @@ Since the MCP server is heavily asynchronous, many tests use `pytest-asyncio`. E
 
 ## Project Structure
 
-- `src/sktime_mcp/server.py`: The main entry point, tool schemas, and tool dispatcher.
-- `src/sktime_mcp/tools/`: Implementation of individual MCP tools, grouped by category.
-- `src/sktime_mcp/runtime/`: State management, handle registry, and job execution.
-- `src/sktime_mcp/registry/`: sktime registry introspection and tag resolution.
-- `src/sktime_mcp/data/`: Data source adapters, loading, and formatting logic.
+- `src/sktime_mcp/server.py`: MCP handlers, validation and response size.
+- `src/sktime_mcp/cli.py`: The command line.
+- `src/sktime_mcp/tools/`: One function per tool. `catalog.py` has the schemas.
+- `src/sktime_mcp/core/`: Handles, arguments, calls to sktime, history and jobs.
+- `src/sktime_mcp/registry/`: What sktime offers, and where to import it from.
+- `src/sktime_mcp/kernel/`: Kernel mode.
 
-Pipeline composition has no module of its own — it is expressed in the
-`instantiate` spec string and validated by sktime's `craft()`.
+Before you add a branch for one estimator type, a default value or a data fix, check
+whether sktime can decide it. `tests/test_mirror.py` compares tool calls with direct
+sktime calls. Add a case there when you find a difference.
 
 ## Documentation
 

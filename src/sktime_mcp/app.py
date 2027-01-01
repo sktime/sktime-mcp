@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from sktime_mcp.config import settings
-from sktime_mcp.server import _periodic_job_cleanup, server
+from sktime_mcp.server import _periodic_job_cleanup, kernel_mode, server
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,8 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(_periodic_job_cleanup())
     logger.info("sktime-mcp FastAPI server starting up...")
 
-    yield
+    async with kernel_mode():
+        yield
 
     # Cleanup on shutdown
     cleanup_task.cancel()

@@ -63,15 +63,32 @@ class Settings:
         """
         return os.environ.get("SKTIME_MCP_LOG_PATH")
 
-    # -- Data Formatting --
+    # -- Mode --
     @property
-    def auto_format(self) -> bool:
+    def mode(self) -> str:
         """
-        Whether to automatically format time series data upon load.
-        Env Var: SKTIME_MCP_AUTO_FORMAT
-        Default: True
+        "standalone" keeps objects in the server. "kernel" shares a Python kernel
+        with other code. Giving a connection file also selects kernel mode.
+        Env Var: SKTIME_MCP_MODE
+        Default: "standalone"
         """
-        return os.environ.get("SKTIME_MCP_AUTO_FORMAT", "true").lower() == "true"
+        if self.kernel_connection_file:
+            return "kernel"
+        mode = os.environ.get("SKTIME_MCP_MODE", "standalone").strip().lower()
+        if mode not in ("standalone", "kernel"):
+            logger.warning("Invalid SKTIME_MCP_MODE=%r; using 'standalone'.", mode)
+            return "standalone"
+        return mode
+
+    @property
+    def kernel_connection_file(self) -> str | None:
+        """
+        Jupyter connection file of a running kernel to attach to. Without it,
+        kernel mode starts a kernel of its own.
+        Env Var: SKTIME_MCP_KERNEL_CONNECTION_FILE
+        Default: None
+        """
+        return os.environ.get("SKTIME_MCP_KERNEL_CONNECTION_FILE") or None
 
     # -- Job Management --
     @property
@@ -101,16 +118,6 @@ class Settings:
         Default: 50 (minimum: 1)
         """
         return _get_int_env("SKTIME_MCP_MAX_DATA_HANDLES", 50, minimum=1)
-
-    @property
-    def max_horizon(self) -> int:
-        """
-        Maximum forecast horizon (steps) a predict / split_data call may request.
-        Larger horizons are rejected before any work starts (F-24).
-        Env Var: SKTIME_MCP_MAX_HORIZON
-        Default: 10000 (minimum 1; invalid values fall back to the default)
-        """
-        return _get_int_env("SKTIME_MCP_MAX_HORIZON", 10000, minimum=1)
 
     @property
     def max_response_tokens(self) -> int:

@@ -8,8 +8,10 @@
 The ``$`` forms also work inside lists and dictionaries. A plain string in there
 stays text, since ``labels=["train", "test"]`` are words even when handles have
 the same names. Only generated handles, such as ``data_1a2b3c4d``, cannot be
-words and are always resolved. Everything else reaches sktime exactly as given. Alongside the objects, the same arguments are written
-as Python source, which is what ``export_code`` replays.
+words and are always resolved. Everything else reaches sktime exactly as given.
+
+Alongside the objects, the same arguments are written as Python source, which is
+what ``export_code`` replays.
 """
 
 import ast
@@ -31,6 +33,8 @@ class Source:
     code: str
     handles: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
+    # Arguments that could have been meant as handles, but are not. For error hints.
+    words: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -64,7 +68,7 @@ def resolve_spec(spec: str, store: HandleStore) -> Resolved:
         # craft only accepts a block of code that starts with a line break.
         spec = f"\n{spec}"
     words = set(_WORD.findall(spec))
-    handles = {w for w in words if w in store}
+    handles = {w for w in words if store.can_use(w)}
     namespace = spec_namespace(words - handles)
     namespace.update({name: store.get(name) for name in handles})
     value = craft(spec, namespace)
@@ -122,6 +126,8 @@ def resolve_call(
     others = [f"{k!r}: {p.source.code}" for k, p in named.items() if k not in words]
     code += [f"**{{{', '.join(others)}}}"] if others else []
     source = _joined(", ".join(code), [*positional, *named.values()])
+    given = [*(args or []), *(kwargs or {}).values()]
+    source.words = [v for v in given if isinstance(v, str) and v.isidentifier() and v not in store]
     return [p.value for p in positional], {k: p.value for k, p in named.items()}, source
 
 
