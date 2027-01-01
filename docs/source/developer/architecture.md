@@ -6,6 +6,9 @@ arguments, calls sktime and describes what came back. It has no branches per est
 type, no defaults of its own and no copy of anything sktime does, so a new estimator,
 splitter or function in sktime works without a change here.
 
+This is the architecture since version 0.2. {doc}`../changelog` lists what it changed for
+users.
+
 ## Layers
 
 | Layer | Modules | Responsibility |
@@ -43,6 +46,11 @@ from `sktime.registry.all_estimators`.
 this. For older versions the module contains a small replacement.
 
 ## Modes
+
+```{image} ../_static/architecture.svg
+:alt: In standalone mode the server holds the handles and runs sktime. In kernel mode the tools run in a Python kernel, where handles are variables that your own code shares.
+:width: 100%
+```
 
 In standalone mode the store is a dictionary in the server process. In kernel mode
 `kernel/inside.py` replaces it, inside the kernel, with one that is backed by the

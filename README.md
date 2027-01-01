@@ -24,6 +24,17 @@ This MCP is **not** just documentation or static code analysis. It is a **semant
 
 3. **A Mirror of sktime** - A tool call does what the same line of sktime code does, for every public class, method and function. Arguments keep sktime's names, nothing is filled in, and errors are sktime's own.
 
+> **Coming from 0.1?** Version 0.2 replaces the old tools. The [changelog](https://sktime-mcp.readthedocs.io/en/latest/changelog.html) shows the new call for each of them.
+
+### How It Works
+
+A tool call is checked, turned into Python objects, and passed to sktime. The result is kept under a name, its handle, and the step is recorded as the line of Python code you would have written.
+
+- **Standalone mode** (default): the server keeps the objects. Your own data comes in, and results go out, through files.
+- **Kernel mode**: the tools and your own code share one Python kernel, and handles are its variables. Start it with `sktime-mcp --kernel` (needs the `kernel` extra).
+
+See [Architecture](https://sktime-mcp.readthedocs.io/en/latest/developer/architecture.html) for the design.
+
 ## 🛠️ Installation
 
 ### Zero-install via uvx (recommended)
@@ -323,7 +334,6 @@ sktime-mcp/
 │   ├── registry/           # What sktime offers
 │   └── kernel/             # Kernel mode
 ├── docs/                   # Sphinx documentation source
-├── examples/               # Usage examples
 ├── tests/                  # Test suite
 ├── Dockerfile              # Multi-stage container build
 ├── docker-compose.yml      # Compose service definition

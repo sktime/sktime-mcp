@@ -128,6 +128,7 @@ If the console script is on your system `PATH`:
 | [**User Guide**](user-guide.md) | Hands-on walkthrough with four worked end-to-end workflows. |
 | [**Tool Reference**](tool-reference.md) | Every MCP tool, its arguments, and what it returns. |
 | [**Kernel Mode**](kernel-mode.md) | Share one Python kernel between the tools and your own code. |
+| [**Changelog**](changelog.md) | What changed in each version, and how to move from 0.1 to 0.2. |
 | [**Architecture**](developer/architecture.md) | High-level system design, data flow, and the trust boundary. |
 | [**Contributing**](developer/contributing.md) | Contributing guidelines, testing, and extending the server. |
 
