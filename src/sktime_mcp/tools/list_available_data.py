@@ -1,62 +1,53 @@
+"""List sktime's datasets and the data in memory."""
+
+import inspect
 from typing import Any
 
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.core.results import describe
+from sktime_mcp.core.store import get_store, is_data
+
+_READERS = "load_from_"
+
+
+def dataset_loaders() -> dict[str, list[str]]:
+    """Dataset loader name to the parameters it takes. Nothing is loaded."""
+    from sktime_mcp.registry.namespace import public_functions
+
+    loaders = {}
+    for name, entries in public_functions().items():
+        module, function = entries[0]
+        if not name.startswith("load_") or not module.startswith("sktime.datasets"):
+            continue
+        parameters = list(inspect.signature(function).parameters)
+        if not name.startswith(_READERS) and "full_file_path_and_name" not in parameters:
+            loaders[name.removeprefix("load_")] = parameters
+    return dict(sorted(loaders.items()))
+
+
+def dataset_classes() -> dict[str, dict[str, Any]]:
+    """Registered dataset classes, with their task and parameters."""
+    from sktime.registry import all_estimators
+
+    classes = {}
+    for name, cls in all_estimators(estimator_types="dataset"):
+        tag = cls.get_class_tag("object_type", [])
+        kinds = [tag] if isinstance(tag, str) else tag
+        task = next((k.removeprefix("dataset_") for k in kinds if k != "dataset"), None)
+        classes[name] = {"task": task, "parameters": cls.get_param_names()}
+    return classes
 
 
 def list_available_data_tool(is_demo: bool | None = None) -> dict[str, Any]:
-    """
-    List all data available for use — system demo datasets and active data handles.
-
-    Aggregates the output of list_datasets and list_data_handles into a single
-    unified response, with clear labelling for each category.
-
-    Args:
-        is_demo: Optional boolean filter.
-            - True  -> return only system demo datasets
-            - False -> return only active (user-loaded) data handles
-            - None  -> return both (default)
-
-    Returns:
-        Dictionary with:
-        - success: bool
-        - system_demos: dict of demo dataset task -> list of names, or {} if is_demo=False
-        - active_handles: list of dicts with handle id and metadata
-        - total: int — combined count of items returned
-    """
-    executor = get_executor()
-
-    system_demos_raw = []
-    active_handles = []
-
-    if is_demo is None or is_demo is True:
-        system_demos_raw = executor.list_datasets()
-
-    if is_demo is None or is_demo is False:
-        handles_result = executor.list_data_handles()
-        active_handles = handles_result.get("handles", [])
-
-    if is_demo is False:
-        system_demos = {}
-        total_demos = 0
-    else:
-        # Categorize system demo datasets by the shape each loader returns
-        # (see Executor.dataset_kinds); unloadable ones are reported apart
-        demos_dict: dict[str, list[str]] = {
-            "forecasting": [],
-            "classification": [],
-            "regression": [],
-            "detection": [],
-        }
-        kinds = executor.dataset_kinds()
-        for name in system_demos_raw:
-            demos_dict.setdefault(kinds.get(name, "forecasting"), []).append(name)
-
-        system_demos = demos_dict
-        total_demos = len(system_demos_raw)
-
-    return {
-        "success": True,
-        "system_demos": system_demos,
-        "active_handles": active_handles,
-        "total": total_demos + len(active_handles),
-    }
+    """sktime's datasets (``is_demo=True``), data handles (``False``), or both."""
+    response: dict[str, Any] = {"success": True}
+    if is_demo is not False:
+        response["datasets"] = dataset_loaders()
+        response["dataset_classes"] = dataset_classes()
+    if is_demo is not True:
+        store = get_store()
+        response["handles"] = [
+            {"handle": name, **describe(store.get(name))}
+            for name in store.names()
+            if is_data(store.get(name))
+        ]
+    return response

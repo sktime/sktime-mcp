@@ -6,11 +6,13 @@ validation, the ``isError`` flag, stdio hygiene). These tests do.
 """
 
 import base64
+import dataclasses
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -26,10 +28,15 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.shared.memory import create_client_server_memory_streams
 
 import sktime_mcp
-from sktime_mcp.runtime.executor import get_executor
+from sktime_mcp.core.store import get_store
 from sktime_mcp.server import get_tools, server
+from sktime_mcp.tools.catalog import TOOLS
 
-EXPECTED_TOOL_COUNT = 26
+EXPECTED_TOOL_COUNT = 21
+
+
+def _replace_tool(monkeypatch, name, function):
+    monkeypatch.setitem(TOOLS, name, dataclasses.replace(TOOLS[name], function=function))
 
 
 @asynccontextmanager
@@ -93,7 +100,7 @@ async def test_wrongly_typed_argument_is_rejected_before_dispatch(monkeypatch):
     def _must_not_run(*args, **kwargs):
         raise AssertionError("tool code ran despite the invalid argument")
 
-    monkeypatch.setattr("sktime_mcp.server.list_available_data_tool", _must_not_run)
+    _replace_tool(monkeypatch, "list_available_data", _must_not_run)
 
     async with _connected_session() as session:
         result = await session.call_tool("list_available_data", {"is_demo": "false"})
@@ -109,7 +116,7 @@ async def test_tool_exception_becomes_structured_error(monkeypatch):
     def _boom(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("sktime_mcp.server.query_registry_tool", _boom)
+    _replace_tool(monkeypatch, "query_registry", _boom)
 
     async with _connected_session() as session:
         result = await session.call_tool("query_registry", {"task": "forecaster"})
@@ -120,23 +127,18 @@ async def test_tool_exception_becomes_structured_error(monkeypatch):
 
 @pytest.fixture
 def plot_handle():
-    executor = get_executor()
     idx = pd.date_range("2020-01", periods=12, freq="MS")
-    executor._data_handles["wire_plot"] = {"y": pd.Series(range(12), index=idx)}
-    yield "wire_plot"
-    executor._data_handles.pop("wire_plot", None)
+    return get_store().put(pd.Series(range(12), index=idx), "wire_plot")
 
 
 @pytest.mark.parametrize(
     ("image_format", "mime_type", "magic"),
     [("png", "image/png", b"\x89PNG"), ("webp", "image/webp", b"RIFF")],
 )
-async def test_plot_series_returns_native_image_content(
-    plot_handle, image_format, mime_type, magic
-):
+async def test_plot_returns_native_image_content(plot_handle, image_format, mime_type, magic):
     async with _connected_session() as session:
         result = await session.call_tool(
-            "plot_series", {"data_handles": [plot_handle], "image_format": image_format}
+            "plot", {"args": [plot_handle], "image_format": image_format}
         )
 
     assert result.is_error is False
@@ -150,23 +152,19 @@ async def test_plot_series_returns_native_image_content(
     assert base64.b64decode(image.data).startswith(magic)
 
 
-async def test_plot_series_svg_stays_base64_text(plot_handle):
+async def test_plot_svg_stays_base64_text(plot_handle):
     async with _connected_session() as session:
-        result = await session.call_tool(
-            "plot_series", {"data_handles": [plot_handle], "image_format": "svg"}
-        )
+        result = await session.call_tool("plot", {"args": [plot_handle], "image_format": "svg"})
 
     body = _body(result)
     assert body["success"] is True
     assert b"<svg" in base64.b64decode(body["image_base64"])
 
 
-async def test_plot_series_path_mode_returns_text_only(plot_handle, tmp_path: Path):
+async def test_plot_path_mode_returns_text_only(plot_handle, tmp_path: Path):
     path = tmp_path / "plot.png"
     async with _connected_session() as session:
-        result = await session.call_tool(
-            "plot_series", {"data_handles": [plot_handle], "path": str(path)}
-        )
+        result = await session.call_tool("plot", {"args": [plot_handle], "path": str(path)})
 
     body = _body(result)
     assert body["path"] == str(path)
@@ -174,19 +172,19 @@ async def test_plot_series_path_mode_returns_text_only(plot_handle, tmp_path: Pa
     assert path.read_bytes().startswith(b"\x89PNG")
 
 
-async def test_plot_series_failure_returns_text_only():
+async def test_plot_failure_returns_text_only():
     async with _connected_session() as session:
-        result = await session.call_tool("plot_series", {"data_handles": ["missing_handle"]})
+        result = await session.call_tool("plot", {"args": [{"$handle": "missing_handle"}]})
 
     body = _body(result)
     assert body["success"] is False
     assert "missing_handle" in body["error"]
 
 
-async def test_plot_series_image_survives_response_token_limit(plot_handle, monkeypatch):
+async def test_plot_image_survives_response_token_limit(plot_handle, monkeypatch):
     monkeypatch.setenv("SKTIME_MCP_MAX_RESPONSE_TOKENS", "100")
     async with _connected_session() as session:
-        result = await session.call_tool("plot_series", {"data_handles": [plot_handle]})
+        result = await session.call_tool("plot", {"args": [plot_handle]})
 
     text, image = result.content
     metadata = json.loads(text.text)
@@ -197,16 +195,17 @@ async def test_plot_series_image_survives_response_token_limit(plot_handle, monk
 
 _NOISY_SERVER = """
 import os, sys
+import dataclasses
 import sktime_mcp.server as srv
 
-_real = srv.query_registry_tool
+_entry = srv.TOOLS["query_registry"]
 
 def noisy(**kwargs):
     print("STRAY PYTHON PRINT")
     os.write(1, b"STRAY FD-LEVEL WRITE\\n")
-    return _real(**kwargs)
+    return _entry.function(**kwargs)
 
-srv.query_registry_tool = noisy
+srv.TOOLS["query_registry"] = dataclasses.replace(_entry, function=noisy)
 srv.main()
 """
 
@@ -307,8 +306,9 @@ async def test_sse_app_completes_initialize_and_serves_tools(tmp_path: Path):
 
 
 async def test_nonfinite_tool_result_is_strict_json(monkeypatch):
-    monkeypatch.setattr(
-        "sktime_mcp.server.query_registry_tool",
+    _replace_tool(
+        monkeypatch,
+        "query_registry",
         lambda **kwargs: {
             "success": True,
             "score": float("nan"),
@@ -326,24 +326,40 @@ async def test_nonfinite_tool_result_is_strict_json(monkeypatch):
     assert body == {"success": True, "score": None, "values": [None, None]}
 
 
-async def test_evaluate_horizon_limit_is_enforced_over_mcp(monkeypatch):
-    from sktime.forecasting.naive import NaiveForecaster
+async def test_long_call_does_not_block_other_requests(monkeypatch):
+    release = threading.Event()
 
-    from sktime_mcp.runtime.jobs import get_job_manager
+    def slow():
+        assert release.wait(20)
+        return {"success": True}
 
-    executor = get_executor()
-    handle = executor._handle_manager.create_handle("NaiveForecaster", NaiveForecaster(), {})
-    monkeypatch.setenv("SKTIME_MCP_MAX_HORIZON", "12")
-    before = set(get_job_manager().jobs)
-    try:
-        async with _connected_session() as session:
-            result = await session.call_tool(
-                "evaluate",
-                {"estimator_handle": handle, "y": "airline", "fh": 10**9, "run_async": True},
-            )
-        body = _body(result)
-        assert not body["success"]
-        assert "SKTIME_MCP_MAX_HORIZON=12" in body["error"]
-        assert set(get_job_manager().jobs) == before
-    finally:
-        executor._handle_manager.release_handle(handle)
+    _replace_tool(monkeypatch, "list_handles", slow)
+    async with _connected_session() as session, anyio.create_task_group() as tg:
+        tg.start_soon(session.call_tool, "list_handles", {})
+        with anyio.fail_after(20):
+            result = await session.call_tool("query_registry", {"limit": 1})
+        release.set()
+    assert _body(result)["success"]
+
+
+async def test_unknown_argument_is_rejected():
+    async with _connected_session() as session:
+        result = await session.call_tool("list_handles", {"handel": "x"})
+    assert result.is_error is True
+    assert "handel" in _body(result)["error"]
+
+
+async def test_forecasting_session_over_the_wire():
+    """The calls an agent makes, from loading to an exported script."""
+    calls = [
+        ("load_data", {"dataset": "airline", "assign_to": "y"}),
+        ("instantiate", {"spec": "NaiveForecaster(sp=12)", "assign_to": "f"}),
+        ("call_method", {"handle": "f", "method": "fit", "args": ["y"], "kwargs": {"fh": [1, 2]}}),
+        ("call_method", {"handle": "f", "method": "predict", "assign_to": "y_pred"}),
+        ("export_code", {"handle": "y_pred"}),
+    ]
+    async with _connected_session() as session:
+        bodies = [_body(await session.call_tool(name, args)) for name, args in calls]
+    assert all(body["success"] for body in bodies), bodies
+    assert bodies[3]["result"]["index"] == ["1961-01", "1961-02"]
+    assert "y_pred = f.predict()" in bodies[4]["code"]

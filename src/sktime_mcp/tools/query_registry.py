@@ -4,10 +4,29 @@ Provides the query_registry tool.
 """
 
 import difflib
+import inspect
 from typing import Any
 
 from sktime_mcp.registry.interface import get_registry
 from sktime_mcp.tools._params import coerce_integer
+
+
+def _public_names(kind: str, query: str | None) -> list[dict[str, Any]]:
+    """Public sktime functions, or classes that are not in the registry."""
+    from sktime_mcp.registry.namespace import public_index, registered_objects
+
+    found = []
+    for name, entries in sorted(public_index().items()):
+        for module, obj in entries:
+            if isinstance(obj, type) != (kind == "class") or name in registered_objects():
+                continue
+            summary = (inspect.getdoc(obj) or "").strip().split("\n")[0]
+            if query and query.lower() not in f"{module}.{name} {summary}".lower():
+                continue
+            found.append({"name": name, "module": module, "summary": summary})
+    if query:
+        found.sort(key=lambda e: query.lower() not in e["name"].lower())
+    return found
 
 
 def query_registry_tool(
@@ -18,7 +37,7 @@ def query_registry_tool(
     offset: int = 0,
 ) -> dict[str, Any]:
     """
-    Query the sktime registry for estimators,or capability tags.
+    Query the sktime registry for objects, capability tags, functions or classes.
 
     All filters are combined: task and tags are applied by the registry (same
     semantics with or without a query), then query narrows by name/description.
@@ -28,7 +47,9 @@ def query_registry_tool(
     Args:
         task: Filter by scitype (e.g., "forecaster", "classifier", "regressor",
               "transformer", "detector", "metric").
-              Set to "tag" or "tags" to query available capability tags.
+              Set to "tag" or "tags" to query available capability tags,
+              "function" for public functions, or "class" for public classes
+              that are not in the registry.
         tags: Filter estimators by capability tags, as a dictionary.
               Example: {"capability:pred_int": True}. Ignored when task="tag".
         query: Search by name/description (substring, case-insensitive).
@@ -82,6 +103,20 @@ def query_registry_tool(
                 "offset": offset,
                 "limit": limit,
                 "has_more": (offset + limit) < total,
+                "task_filter": task,
+                "query": query,
+            }
+
+        if task in ("function", "class"):
+            entries = _public_names(task, query)
+            return {
+                "success": True,
+                "results": entries[offset : offset + limit],
+                "count": len(entries[offset : offset + limit]),
+                "total": len(entries),
+                "offset": offset,
+                "limit": limit,
+                "has_more": offset + limit < len(entries),
                 "task_filter": task,
                 "query": query,
             }

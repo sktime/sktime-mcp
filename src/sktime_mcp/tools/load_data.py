@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from sktime_mcp.core import calls
-from sktime_mcp.core.arguments import Source
+from sktime_mcp.core.arguments import Source, resolve_call
 from sktime_mcp.core.datatypes import TIME_SERIES_SCITYPES, reason, sktime_types
 from sktime_mcp.core.history import get_history
 from sktime_mcp.core.results import show
@@ -34,7 +34,7 @@ def _load_dataset(name: str, options: dict[str, Any], assign_to: Any) -> dict[st
         if function.startswith("load_") and function in public_functions():
             return calls.call_function(function, None, options, assign_to)
     if "dataset" in _object_types(registered_objects().get(name)):
-        arguments = ", ".join(f"{k}={v!r}" for k, v in options.items())
+        arguments = resolve_call(None, options, get_store())[2].code
         handle = calls.instantiate(f"{name}({arguments})")["handle"]
         return calls.call_method(handle, "load", assign_to=assign_to)
     raise calls.CallError(f"sktime has no dataset '{name}'. list_available_data shows all of them.")
@@ -177,12 +177,14 @@ def _load(
         raise calls.CallError("Give exactly one of dataset, path or variable.")
     if path and "://" in path:
         raise calls.CallError(f"'{path}' is a URL. Download the file first and pass its path.")
+    # Options are words such as split="train", also when a handle is called "train".
+    options = {k: {"$value": v} if isinstance(v, str) else v for k, v in (options or {}).items()}
     source = Path(path).expanduser().resolve() if path else None
     is_parquet = source is not None and reader is None and source.suffix.lower() == ".parquet"
     if not is_parquet and (columns is not None or freq is not None):
         raise calls.CallError("columns and freq only apply to parquet files.")
     if dataset:
-        return _load_dataset(dataset, options or {}, assign_to)
+        return _load_dataset(dataset, options, assign_to)
     if variable:
         return _load_variable(variable, assign_to)
     if not source.is_file():
@@ -191,7 +193,7 @@ def _load(
         if options:
             raise calls.CallError("Parquet files take columns and freq, not options.")
         return _load_parquet(source, columns, freq, assign_to)
-    return _load_file(source, reader, options or {}, assign_to)
+    return _load_file(source, reader, options, assign_to)
 
 
 def load_data_tool(

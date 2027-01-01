@@ -6,65 +6,42 @@ cap run_command output (BUG-23). instantiate sandboxing (BUG-09) is
 intentionally out of scope — the server already exposes run_command.
 """
 
-import contextlib
 import sys
 
 import pytest
 
-from sktime_mcp.runtime.executor import get_executor
-from sktime_mcp.runtime.handles import get_handle_manager
-from sktime_mcp.tools.instantiate import instantiate_tool
 from sktime_mcp.tools.run_command import run_command_tool
-
-
-def _release(handle):
-    with contextlib.suppress(KeyError):
-        get_handle_manager().release_handle(handle)
+from sktime_mcp.tools.run_sktime import call_method_tool, instantiate_tool
 
 
 class TestCallMethodDenylist:
-    def test_reduce_blocked(self):
-        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
-        try:
-            res = get_executor().call_method(handle_id=h, method_name="__reduce__", kwargs={})
-            assert not res["success"]
-            assert "private" in res["error"].lower()
-        finally:
-            _release(h)
-
-    @pytest.mark.parametrize("m", ["__class__", "__getattribute__", "_get_class_flags", "__init__"])
+    @pytest.mark.parametrize(
+        "m", ["__reduce__", "__class__", "__getattribute__", "_get_class_flags", "__init__"]
+    )
     def test_private_methods_blocked(self, m):
-        h = instantiate_tool(spec="NaiveForecaster()")["handle"]
-        try:
-            res = get_executor().call_method(handle_id=h, method_name=m, kwargs={})
-            assert not res["success"]
-            assert "private" in res["error"].lower()
-        finally:
-            _release(h)
+        instantiate_tool("NaiveForecaster()", "f")
+        res = call_method_tool("f", m)
+        assert not res["success"]
+        assert "private" in res["error"].lower()
 
     def test_public_method_still_works(self):
-        h = instantiate_tool(spec="NaiveForecaster(sp=12)")["handle"]
-        try:
-            res = get_executor().call_method(handle_id=h, method_name="get_params", kwargs={})
-            assert res["success"]
-            assert res["result"]["sp"] == 12
-        finally:
-            _release(h)
+        instantiate_tool("NaiveForecaster(sp=12)", "f")
+        res = call_method_tool("f", "get_params")
+        assert res["success"]
+        assert res["result"]["value"]["sp"] == 12
 
 
 class TestInstantiateTypeCheck:
     @pytest.mark.parametrize("spec", ["42", "[1, 2, 3]", "'just a string'", "None"])
-    def test_non_estimator_rejected(self, spec):
-        res = instantiate_tool(spec=spec)
+    def test_non_sktime_object_rejected(self, spec):
+        res = instantiate_tool(spec)
         assert not res["success"]
-        assert "did not produce an sktime estimator" in res["error"]
+        assert "not an sktime object" in res["error"]
 
-    def test_real_estimator_still_instantiates(self):
-        res = instantiate_tool(spec="NaiveForecaster(sp=12)")
-        try:
-            assert res["success"]
-        finally:
-            _release(res.get("handle"))
+    def test_class_without_call_is_explained(self):
+        res = instantiate_tool("NaiveForecaster")
+        assert not res["success"]
+        assert "NaiveForecaster()" in res["error"]
 
 
 class TestRunCommandCap:

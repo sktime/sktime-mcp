@@ -1,308 +1,84 @@
-"""
-Visualization tool for sktime MCP.
+"""Draw with sktime's own plotting functions."""
 
-Plots one or more time series using sktime's native plotting utilities,
-returning the result as a saved file or a base64-encoded image string.
-"""
-
-import base64
-import io
-import logging
-import math
-from collections.abc import Sequence
-from numbers import Real
+from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
-from sktime_mcp.runtime.executor import get_executor
-
-logger = logging.getLogger(__name__)
-
-# Default plot dimensions
-_DEFAULT_FIGSIZE = (12, 6)
-_DEFAULT_DPI = 150
-_SUPPORTED_FORMATS = {"png", "svg", "webp"}
+from sktime_mcp.core import calls, results
 
 
-def _resolve_series(
-    handle: str,
-    executor: Any,
-) -> pd.Series | pd.DataFrame:
-    """Resolve a data handle to a pandas Series/DataFrame.
+def plotting_functions() -> list[str]:
+    """Names of sktime's plotting functions."""
+    from sktime_mcp.registry.namespace import public_functions
 
-    Raises KeyError if the handle is not found.
-    """
-    if handle not in executor._data_handles:
-        raise KeyError(handle)
-    return executor._data_handles[handle]["y"]
+    return sorted(name for name in public_functions() if name.startswith("plot_"))
 
 
-def _coerce_indices(series_list: list) -> list:
-    """Coerce mixed PeriodIndex / DatetimeIndex / string Index to DatetimeIndex.
+def _plot(
+    function: str,
+    args: list[Any] | None,
+    kwargs: dict[str, Any] | None,
+    path: str | None,
+    figsize: list[float] | None,
+    dpi: int,
+    image_format: str,
+    assign_to: str | list[str] | None,
+) -> dict[str, Any]:
+    import matplotlib
+    import matplotlib.pyplot as plt
 
-    Modifies the series **in-place** and returns the same list.
-    """
-    has_period = any(isinstance(s.index, pd.PeriodIndex) for s in series_list)
-    has_datetime = any(isinstance(s.index, pd.DatetimeIndex) for s in series_list)
-    has_string = any(
-        type(s.index).__name__ == "Index" and pd.api.types.is_string_dtype(s.index)
-        for s in series_list
-    )
+    from sktime_mcp.core.store import get_store
 
-    mixed = sum([has_period, has_datetime, has_string]) > 1
-    if not mixed:
-        return series_list
-
-    logger.info("Coercing mixed index types to DatetimeIndex for plotting")
-    for i, s in enumerate(series_list):
-        try:
-            if isinstance(s.index, pd.PeriodIndex):
-                series_list[i] = s.copy()
-                series_list[i].index = s.index.to_timestamp()
-            elif not isinstance(s.index, pd.DatetimeIndex):
-                series_list[i] = s.copy()
-                series_list[i].index = pd.to_datetime(s.index)
-        except Exception as e:
-            logger.warning("Failed to coerce index for series %d: %s", i, e)
-
-    return series_list
-
-
-def _reconcile_labels(
-    labels: list[str] | None,
-    n_series: int,
-) -> list[str] | None:
-    """Return a label list that exactly matches *n_series*.
-
-    - If *labels* is ``None``, returns ``None`` (sktime will auto-label).
-    - If the lengths match, returns *labels* unchanged.
-    - If they differ, pads with ``"Series N"`` or truncates, and logs a warning.
-    """
-    if labels is None:
-        return None
-    if len(labels) == n_series:
-        return labels
-
-    logger.warning(
-        "Label count (%d) does not match series count (%d); adjusting.",
-        len(labels),
-        n_series,
-    )
-    if len(labels) < n_series:
-        return labels + [f"Series {i}" for i in range(len(labels), n_series)]
-    return labels[:n_series]
-
-
-def _validate_figsize(
-    figsize: Any,
-) -> tuple[tuple[int | float, int | float], str | None]:
-    """Validate and normalize *figsize* to a ``(width, height)`` pair."""
-    if figsize is None:
-        return _DEFAULT_FIGSIZE, None
-    if isinstance(figsize, (str, bytes, bytearray)) or not isinstance(figsize, Sequence):
-        return (
-            _DEFAULT_FIGSIZE,
-            f"figsize must be a [width, height] sequence of two positive numbers, got {figsize!r}.",
+    if function.rpartition(".")[2] not in plotting_functions():
+        raise calls.CallError(
+            f"'{function}' is not an sktime plotting function. "
+            f"Use one of: {', '.join(plotting_functions())}."
         )
-    if len(figsize) != 2:
-        return (
-            _DEFAULT_FIGSIZE,
-            f"figsize must contain exactly two values [width, height], got {len(figsize)} ({figsize!r}).",
-        )
-    width, height = figsize
-    for label, value in (("width", width), ("height", height)):
-        try:
-            is_valid = (
-                not isinstance(value, bool)
-                and isinstance(value, Real)
-                and math.isfinite(value)
-                and value > 0
-            )
-        except OverflowError:
-            is_valid = False
-        if not is_valid:
-            return (
-                _DEFAULT_FIGSIZE,
-                f"figsize {label} must be a positive finite number, got {value!r}.",
-            )
-    return (width, height), None
+    if figsize is not None and (len(figsize) != 2 or min(figsize) <= 0):
+        raise calls.CallError("figsize must be two positive numbers: [width, height] in inches.")
+
+    before = set(plt.get_fignums())
+    try:
+        response = calls.call_function(function, args, kwargs, assign_to)
+        drawn = [plt.figure(n) for n in plt.get_fignums() if n not in before]
+    finally:
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
+    store = get_store()
+    handles = [item["handle"] for item in response["result"].get("items", [])]
+    handles += [response["handle"]] if "handle" in response else []
+    figure = results.find_figure([store.get(h) for h in handles])
+    if figure is None:
+        # Some functions draw on the current figure and return nothing.
+        if not drawn:
+            raise calls.CallError(f"{function} did not draw a figure.")
+        figure = drawn[0]
+    if figsize is not None:
+        figure.set_size_inches(*figsize)
+
+    response.pop("image_base64", None)
+    response["image_format"] = image_format
+    with matplotlib.rc_context({"savefig.bbox": "tight"}):
+        if path is None:
+            response["image_base64"] = results.render(figure, image_format, dpi)
+        else:
+            target = Path(path).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            figure.savefig(target, format=image_format, dpi=dpi, bbox_inches="tight")
+            response["path"] = str(target)
+    return response
 
 
-def plot_series_tool(
-    data_handles: list[str],
-    labels: list[str] | None = None,
-    title: str | None = None,
+def plot_tool(
+    function: str = "plot_series",
+    args: list[Any] | None = None,
+    kwargs: dict[str, Any] | None = None,
     path: str | None = None,
     figsize: list[float] | None = None,
-    dpi: int | None = None,
-    markers: str | list[str] | None = None,
-    x_label: str | None = None,
-    y_label: str | None = None,
+    dpi: int = 100,
     image_format: str = "png",
+    assign_to: str | list[str] | None = None,
 ) -> dict[str, Any]:
-    """Plot one or more time series natively.
-
-    Parameters
-    ----------
-    data_handles : list of str
-        List of data handle IDs to plot (e.g. train, test, forecasts).
-    labels : list of str, optional
-        Labels for each series. If the count does not match the number
-        of data handles, it is silently padded or truncated.
-    title : str, optional
-        Title of the plot.
-    path : str, optional
-        Path to save the plot. If not provided, returns base64 encoded image.
-    figsize : list of float, optional
-        Figure size as ``[width, height]`` in inches. Default ``[12, 6]``.
-    dpi : int, optional
-        Resolution in dots per inch. Default ``150``.
-    markers : str or list of str, optional
-        Marker style(s) for data points (e.g. ``"o"``, ``[".", "x"]``).
-        Passed through to ``sktime.utils.plotting.plot_series``.
-    x_label : str, optional
-        Custom label for the x-axis.
-    y_label : str, optional
-        Custom label for the y-axis.
-    image_format : str, optional
-        Image output format: ``"png"`` (default), ``"svg"``, or ``"webp"``.
-
-    Returns
-    -------
-    dict
-        Dictionary containing success status, path or base64 string,
-        and plot metadata (``n_series``, ``labels_used``, ``figsize``,
-        ``dpi``).
-    """
-    # --- validate image format ---------------------------------------------
-    fmt = image_format.lower()
-    if fmt not in _SUPPORTED_FORMATS:
-        return {
-            "success": False,
-            "error": (
-                f"Unsupported image format '{image_format}'. "
-                f"Choose from: {sorted(_SUPPORTED_FORMATS)}"
-            ),
-        }
-
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        from sktime.utils.plotting import plot_series
-    except ImportError:
-        return {
-            "success": False,
-            "error": "matplotlib and sktime plotting utils are required.",
-        }
-
-    if not data_handles:
-        return {
-            "success": False,
-            "error": "data_handles must contain at least one data handle ID.",
-        }
-
-    # dpi=0 previously slipped through (falsy -> default 150) while dpi=-100
-    # errored — reject all non-positive dpi consistently (N-20).
-    if dpi is not None and dpi <= 0:
-        return {
-            "success": False,
-            "error": f"dpi must be a positive integer, got {dpi}.",
-        }
-
-    effective_figsize, figsize_error = _validate_figsize(figsize)
-    if figsize_error is not None:
-        return {
-            "success": False,
-            "error": figsize_error,
-        }
-
-    executor = get_executor()
-
-    # --- resolve data handles -----------------------------------------------
-    series_to_plot: list = []
-    missing: list[str] = []
-
-    for handle in data_handles:
-        try:
-            series_to_plot.append(_resolve_series(handle, executor))
-        except KeyError:
-            missing.append(handle)
-
-    if missing:
-        evicted = [h for h in missing if h in executor._evicted_data]
-        detail = f"Data handle(s) not found: {missing}"
-        if evicted:
-            detail += f" (evicted under the handle limit: {evicted}; reload the source)"
-        return {
-            "success": False,
-            "error": detail,
-            **executor.summarize_available_handles(),
-        }
-
-    # --- prepare plotting args ---------------------------------------------
-    fig = None
-    before_figs = set(plt.get_fignums())
-    try:
-        series_to_plot = _coerce_indices(series_to_plot)
-        labels = _reconcile_labels(labels, len(series_to_plot))
-
-        effective_dpi = dpi if dpi else _DEFAULT_DPI
-
-        # Build kwargs for plot_series
-        plot_kwargs: dict[str, Any] = {}
-        if markers is not None:
-            plot_kwargs["markers"] = markers
-
-        fig, ax = plot_series(
-            *series_to_plot,
-            labels=labels,
-            **plot_kwargs,
-        )
-
-        # Resize figure after creation (plot_series creates its own figure)
-        fig.set_size_inches(effective_figsize)
-        fig.set_dpi(effective_dpi)
-
-        if title:
-            ax.set_title(title)
-        if x_label:
-            ax.set_xlabel(x_label)
-        if y_label:
-            ax.set_ylabel(y_label)
-
-        # --- output ---------------------------------------------------------
-        result: dict[str, Any] = {
-            "success": True,
-            "n_series": len(series_to_plot),
-            "labels_used": labels or [f"Series {i}" for i in range(len(series_to_plot))],
-            "figsize": list(effective_figsize),
-            "dpi": effective_dpi,
-            "image_format": fmt,
-        }
-
-        if path:
-            fig.savefig(path, format=fmt, bbox_inches="tight", dpi=effective_dpi)
-            result["path"] = path
-        else:
-            buf = io.BytesIO()
-            fig.savefig(buf, format=fmt, bbox_inches="tight", dpi=effective_dpi)
-            buf.seek(0)
-            result["image_base64"] = base64.b64encode(buf.read()).decode("utf-8")
-
-        return result
-
-    except Exception as e:
-        logger.exception("Error plotting series")
-        return {
-            "success": False,
-            "error": str(e),
-            "error_type": type(e).__name__,
-        }
-    finally:
-        if fig is not None:
-            plt.close(fig)
-        for fig_num in set(plt.get_fignums()) - before_figs:
-            plt.close(fig_num)
+    """Run a plotting function and return its figure as an image."""
+    return calls.guarded(
+        lambda: _plot(function, args, kwargs, path, figsize, dpi, image_format, assign_to)
+    )
