@@ -182,6 +182,7 @@ You can configure the server's behavior at runtime using environment variables:
 - `SKTIME_MCP_MAX_RESPONSE_TOKENS`: Maximum tokens allowed per tool response (e.g., `10000`). If a response exceeds this limit, the largest lists/dicts/strings in the result are capped (keeping the first entries) so the response stays valid JSON, and a `truncated` object describes what was cut. Set to `0` (default) for unlimited.
 - `SKTIME_MCP_LOG_LEVEL`: Server logging verbosity level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Defaults to `WARNING`.
 - `SKTIME_MCP_JOB_MAX_AGE_HOURS`: Hours a finished background job is kept before cleanup (minimum `1`; running and pending jobs are never pruned). Defaults to `24`.
+- `SKTIME_MCP_MODE`: `standalone` (default) keeps objects in the server, `kernel` shares a Python kernel with your own code.
 
 ### Connecting from an LLM Client
 
@@ -263,13 +264,15 @@ The server can be configured via environment variables:
 |----------------------|-------------|---------|
 | `SKTIME_MCP_LOG_LEVEL` | Logging verbosity (e.g. `INFO`, `DEBUG`, `WARNING`). `INFO` logs redacted tool arguments and a one-line result summary; `DEBUG` adds the redacted result body. Credentials (passwords, tokens, API keys) are masked and long strings / inline data are truncated before logging. | `"WARNING"` |
 | `SKTIME_MCP_LOG_PATH` | Optional file path to output logs to in addition to stderr | (None) |
+| `SKTIME_MCP_MODE` | `standalone`, or `kernel` to share a Python kernel with your own code (needs the `kernel` extra) | `"standalone"` |
+| `SKTIME_MCP_KERNEL_CONNECTION_FILE` | Jupyter connection file of a running kernel to attach to; selects kernel mode | (None) |
 | `SKTIME_MCP_JOB_MAX_AGE_HOURS` | Hours a finished job is kept; minimum `1`; running/pending jobs are never removed | `24` |
 | `SKTIME_MCP_JOB_CLEANUP_INTERVAL` | Seconds between cleanup checks; minimum `1` | `3600` |
 | `SKTIME_MCP_HTTP_TOKEN` | Bearer token required by the HTTP/SSE app | (None, app refuses to start) |
 | `SKTIME_MCP_HTTP_INSECURE` | Allow the HTTP/SSE app to start without a token (`true`/`false`) | `"false"` |
 | `SKTIME_MCP_HTTP_ALLOWED_HOSTS` | Comma-separated `Host` header values the HTTP/SSE app accepts (DNS-rebinding protection) | `"127.0.0.1,127.0.0.1:*,localhost,localhost:*"` |
 | `SKTIME_MCP_HTTP_ALLOWED_ORIGINS` | Comma-separated `Origin` values the HTTP/SSE app accepts, also used as the CORS allow-list | (None) |
-| `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before the least recently used one is dropped; minimum `1` | `50` |
+| `SKTIME_MCP_MAX_DATA_HANDLES` | Maximum data handles before the least recently used one is dropped (standalone mode); minimum `1` | `50` |
 | `SKTIME_MCP_MAX_RESPONSE_TOKENS` | Response token budget; `0` means unlimited | `0` |
 
 Integer settings are validated on every read. Invalid values produce a warning and use the default.
@@ -298,7 +301,7 @@ call_method(handle="model", method="predict", assign_to="y_pred")
 export_code(handle="y_pred")
 ```
 
-Your own data comes in as a parquet file, exactly as you saved it.
+Your own data comes in as a parquet file, exactly as you saved it. In [kernel mode](https://sktime-mcp.readthedocs.io/en/latest/kernel-mode.html) the tools and your own code share one Python kernel, and no file is needed.
 
 ## 🔄 Example LLM Flows
 
@@ -317,7 +320,8 @@ sktime-mcp/
 │   ├── cli.py              # Command line
 │   ├── tools/              # One function per tool, and the tool catalogue
 │   ├── core/               # Handles, arguments, calls to sktime, history, jobs
-│   └── registry/           # What sktime offers
+│   ├── registry/           # What sktime offers
+│   └── kernel/             # Kernel mode
 ├── docs/                   # Sphinx documentation source
 ├── examples/               # Usage examples
 ├── tests/                  # Test suite

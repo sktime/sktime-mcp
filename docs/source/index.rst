@@ -31,6 +31,7 @@ under sktime's own names. See :doc:`tool-reference` for what is available.
 
    user-guide
    tool-reference
+   kernel-mode
 
 .. toctree::
    :maxdepth: 2
