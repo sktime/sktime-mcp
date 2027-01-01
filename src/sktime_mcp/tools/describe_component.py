@@ -3,9 +3,10 @@
 import inspect
 from typing import Any
 
-from sktime.utils.dependencies import _check_estimator_deps, _check_soft_dependencies
+from sktime.utils.dependencies import _check_estimator_deps
 
 from sktime_mcp.core.calls import CallError, guarded
+from sktime_mcp.core.environment import install_command, missing_packages
 from sktime_mcp.core.results import describe
 from sktime_mcp.core.store import get_store
 from sktime_mcp.registry.interface import get_registry
@@ -16,44 +17,12 @@ _SUGGESTION = "Use query_registry to search sktime."
 
 
 def _dependency_info(cls: type) -> dict[str, Any]:
-    """Return availability and installation details for a component's dependencies."""
-    available = _check_estimator_deps(cls, severity="none")
-    dependencies = cls.get_class_tag("python_dependencies", None)
-
-    if available or dependencies is None:
-        return {
-            "dependencies_available": available,
-            "missing_dependencies": [],
-            "install_hint": None,
-        }
-
-    if isinstance(dependencies, str):
-        dependencies = [dependencies]
-
-    missing = []
-    install_requirements = []
-    for requirement in dependencies:
-        if isinstance(requirement, (list, tuple)):
-            requirement_available = any(
-                _check_soft_dependencies(option, severity="none") for option in requirement
-            )
-            if not requirement_available:
-                missing.append(" or ".join(requirement))
-                install_requirements.append(requirement[0])
-        elif not _check_soft_dependencies(requirement, severity="none"):
-            missing.append(requirement)
-            install_requirements.append(requirement)
-
-    quoted_requirements = [
-        f'"{requirement}"' if any(char in requirement for char in "<>=!~; ") else requirement
-        for requirement in install_requirements
-    ]
-    install_hint = f"pip install {' '.join(quoted_requirements)}" if missing else None
-
+    """Whether a class can run here, and the command that installs what is missing."""
+    missing, requirements = missing_packages(cls)
     return {
-        "dependencies_available": available,
+        "dependencies_available": _check_estimator_deps(cls, severity="none"),
         "missing_dependencies": missing,
-        "install_hint": install_hint,
+        "install_hint": install_command(*requirements) if missing else None,
     }
 
 

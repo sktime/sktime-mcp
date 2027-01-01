@@ -9,8 +9,8 @@ from sktime.datasets import load_airline, load_from_tsfile, load_longley, load_t
 from sktime_mcp.core.store import get_store
 from sktime_mcp.tools.codegen import export_code_tool
 from sktime_mcp.tools.inspect_data import inspect_data_tool
-from sktime_mcp.tools.list_available_data import list_available_data_tool
 from sktime_mcp.tools.load_data import load_data_tool
+from sktime_mcp.tools.query_registry import query_registry_tool
 from sktime_mcp.tools.save_data import save_data_tool
 
 
@@ -68,7 +68,7 @@ def test_dataset_options_are_words_even_if_a_handle_has_the_name():
 
 
 def test_unknown_dataset():
-    assert "list_available_data" in load_data_tool(dataset="nope")["error"]
+    assert "query_registry" in load_data_tool(dataset="nope")["error"]
 
 
 def test_readers_by_suffix():
@@ -216,11 +216,23 @@ def test_saving_does_not_change_the_data(tmp_path):
 
 
 def test_catalogue_names_can_be_loaded():
-    listed = list_available_data_tool(is_demo=True)
-    assert "handles" not in listed
-    assert {"airline", "arrow_head", "UCR_UEA_dataset", "forecastingdata"} <= set(
-        listed["datasets"]
-    )
-    assert listed["dataset_classes"]["Airline"]["task"] == "forecasting"
-    get_store().put(load_airline(), "y")
-    assert [h["handle"] for h in list_available_data_tool(is_demo=False)["handles"]] == ["y"]
+    listed = {e["name"]: e for e in query_registry_tool(task="dataset", limit=500)["results"]}
+    assert {"airline", "arrow_head", "UCR_UEA_dataset", "forecastingdata"} <= set(listed)
+    assert listed["airline"]["options"] == []
+    assert listed["arrow_head"]["options"] == ["split", "return_X_y", "return_type"]
+    assert listed["Airline"]["task"] == "dataset_forecasting"
+    assert listed["ArrowHead"]["options"] == ["return_mtype"]
+    for name in ("airline", "Airline"):
+        assert load_data_tool(dataset=name)["success"]
+
+
+def test_dataset_filters():
+    found = query_registry_tool(task="dataset", query="airline")["results"]
+    assert [(e["name"], e["kind"]) for e in found] == [("airline", "loader"), ("Airline", "class")]
+    # Loaders have no tags, so a tag filter leaves the classes.
+    tagged = query_registry_tool(task="dataset", tags={"is_univariate": True}, limit=500)
+    assert tagged["success"], tagged
+    assert {e["kind"] for e in tagged["results"]} == {"class"}
+    first = query_registry_tool(task="dataset", limit=5)
+    assert first["has_more"]
+    assert first["total"] == query_registry_tool(task="dataset", limit=500)["count"]

@@ -9,7 +9,6 @@ from mcp.types import INVALID_PARAMS
 from sktime_mcp import resources
 from sktime_mcp.server import sanitize_for_json
 from sktime_mcp.tools.describe_component import describe_component_tool
-from sktime_mcp.tools.list_available_data import list_available_data_tool
 from sktime_mcp.tools.query_registry import query_registry_tool
 from tests.test_mcp_wire import _connected_session
 
@@ -57,7 +56,7 @@ async def test_tags_resource_returns_full_catalogue():
 
 
 def test_tags_resource_merges_pages_without_duplicates(monkeypatch):
-    monkeypatch.setattr(resources, "_TAG_PAGE_SIZE", 7)
+    monkeypatch.setattr(resources, "_PAGE_SIZE", 7)
     body = resources.read_resource("sktime://tags")
     names = [t["tag"] for t in body["results"]]
     assert len(names) == len(set(names)) == query_registry_tool(task="tag")["total"]
@@ -75,8 +74,10 @@ def test_tags_resource_surfaces_tool_failure(monkeypatch):
 
 async def test_datasets_resource_matches_tool():
     body = await _read_json("sktime://datasets")
-    assert body == list_available_data_tool(is_demo=True)
-    assert "airline" in body["datasets"]
+    listed = query_registry_tool(task="dataset", limit=500)
+    assert body["results"] == sanitize_for_json(listed["results"])
+    assert body["total"] == listed["total"]
+    assert "airline" in [e["name"] for e in body["results"]]
 
 
 async def test_component_resource_matches_tool():

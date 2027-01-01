@@ -6,13 +6,13 @@ from typing import Any
 
 from mcp.types import Tool
 
+from sktime_mcp.core.environment import install_command
 from sktime_mcp.tools.codegen import export_code_tool
 from sktime_mcp.tools.describe_component import describe_component_tool
 from sktime_mcp.tools.evaluate import evaluate_tool
 from sktime_mcp.tools.handles import list_handles_tool, release_handle_tool
 from sktime_mcp.tools.inspect_data import inspect_data_tool
 from sktime_mcp.tools.job_tools import cancel_job_tool, check_job_status_tool, list_jobs_tool
-from sktime_mcp.tools.list_available_data import list_available_data_tool
 from sktime_mcp.tools.load_data import load_data_tool
 from sktime_mcp.tools.models import load_model_tool, save_model_tool
 from sktime_mcp.tools.plotting import plot_tool
@@ -21,7 +21,6 @@ from sktime_mcp.tools.run_command import run_command_tool
 from sktime_mcp.tools.run_sktime import (
     call_function_tool,
     call_method_tool,
-    get_fitted_params_tool,
     instantiate_tool,
 )
 from sktime_mcp.tools.save_data import save_data_tool
@@ -94,8 +93,10 @@ _ENTRIES = (
         "list of tags (common ones: 'capability:pred_int' (bool) - prediction intervals, "
         "'capability:multivariate' (bool) - multivariate support, 'capability:missing_values' "
         "(bool) - NaN handling, 'requires-fh-in-fit' (bool) - needs the horizon in fit), "
-        "task='function' for sktime's public functions, and task='class' for "
-        "public classes outside the registry, such as ForecastingHorizon and the benchmarks.",
+        "task='dataset' for the datasets "
+        "load_data can load, with the options each one takes, task='function' for sktime's public "
+        "functions, and task='class' for public classes outside the registry, such as "
+        "ForecastingHorizon and the benchmarks.",
         {
             "task": _text(
                 "Type of object: forecaster, classifier, regressor, transformer, clusterer, "
@@ -146,7 +147,9 @@ _ENTRIES = (
         call_method_tool,
         "Call any public method of a stored object, or read an attribute such as 'cutoff'. This "
         "is how models are fitted, used and updated: fit, predict, predict_interval, "
-        "predict_proba, update, transform, inverse_transform, fit_predict, split, score. "
+        "predict_proba, update, transform, inverse_transform, fit_predict, split, score. It also "
+        "reads what a model learned: get_fitted_params, with kwargs={'deep': false} to leave out "
+        "nested estimators. "
         "Arguments go to sktime unchanged under sktime's names, and nothing is filled in, so for "
         "example predict needs fh unless fit got it. Use method='__call__' for metrics. Results "
         "are stored and returned as handles.",
@@ -174,21 +177,6 @@ _ENTRIES = (
             "run_async": _RUN_ASYNC,
         },
         ("function",),
-    ),
-    ToolEntry(
-        "get_fitted_params",
-        get_fitted_params_tool,
-        "The parameters an estimator learned in fit.",
-        {
-            "handle": _text("A fitted estimator."),
-            "deep": {
-                "type": "boolean",
-                "default": True,
-                "description": "Include the parameters of nested estimators.",
-            },
-            "assign_to": _ASSIGN_ONE,
-        },
-        ("handle",),
     ),
     ToolEntry(
         "evaluate",
@@ -223,18 +211,6 @@ _ENTRIES = (
     ),
     # -- Data --------------------------------------------------------------
     ToolEntry(
-        "list_available_data",
-        list_available_data_tool,
-        "List the datasets sktime ships or downloads, with the options each one takes, and the "
-        "data handles in memory.",
-        {
-            "is_demo": {
-                "type": "boolean",
-                "description": "true: only sktime's datasets. false: only data handles.",
-            }
-        },
-    ),
-    ToolEntry(
         "load_data",
         load_data_tool,
         "Load data and get a handle. Give exactly one source: dataset, path or variable. Data is "
@@ -245,7 +221,7 @@ _ENTRIES = (
         {
             "dataset": _text(
                 "sktime dataset, by loader name such as 'airline' or 'UCR_UEA_dataset', or by "
-                "dataset class such as 'Airline'. See list_available_data."
+                "dataset class such as 'Airline'. query_registry(task='dataset') lists them."
             ),
             "path": _text(
                 "Absolute path of a .parquet file, or of a .ts, .tsf, .arff or UCR .tsv file, "
@@ -271,7 +247,8 @@ _ENTRIES = (
             "options": {
                 "type": "object",
                 "description": "Arguments of the sktime dataset loader or file reader, such as "
-                "{'name': 'ArrowHead', 'split': 'train'}.",
+                "{'name': 'ArrowHead', 'split': 'train'}. query_registry(task='dataset') shows the "
+                "options of each dataset.",
             },
             "assign_to": _ASSIGN_MANY,
             "run_async": _RUN_ASYNC,
@@ -367,13 +344,15 @@ _ENTRIES = (
     ToolEntry(
         "list_handles",
         list_handles_tool,
-        "List all stored objects: models, data, splitters, metrics and results.",
+        "List every stored object (models, data, splitters, metrics and results) with its "
+        "handle, type and, for data, shape. Use it to find the name of something made earlier.",
         {},
     ),
     ToolEntry(
         "release_handle",
         release_handle_tool,
-        "Forget a handle and free its memory.",
+        "Forget a handle and free its memory. This cannot be undone. Save the object first with "
+        "save_data or save_model if it is still needed.",
         {"handle": _text("The handle to release.")},
         ("handle",),
     ),
@@ -381,14 +360,16 @@ _ENTRIES = (
     ToolEntry(
         "check_job_status",
         check_job_status_tool,
-        "Status of a background job, and its result once it has finished.",
+        "Status of a background job that run_async started, and its result once it has finished. "
+        "Nothing is sent when a job ends, so ask again until the status is completed, failed or "
+        "cancelled.",
         {"job_id": _text("Job id.")},
         ("job_id",),
     ),
     ToolEntry(
         "list_jobs",
         list_jobs_tool,
-        "List background jobs, newest first.",
+        "List background jobs, newest first, for example to find a job_id again.",
         {
             "status": _text("pending, running, completed, failed or cancelled."),
             "limit": {"type": "integer", "default": 20, "description": "Most jobs to return."},
@@ -415,10 +396,13 @@ _ENTRIES = (
         "run_command",
         run_command_tool,
         "Run an arbitrary CLI/bash command on the HOST machine, in the server's working "
-        "directory, as the user that launched the server (not a container or sandbox). Use it to "
-        "install packages into the server's environment (e.g. the server's python -m pip install "
-        "mlflow) or inspect the filesystem. Output is capped; a 'truncated' flag indicates when "
-        "it was shortened.",
+        "directory, as the user that launched the server (not a container or sandbox). Its main "
+        "use is to install a package that sktime reports as missing, straight into the environment "
+        f"this server runs in: {install_command()}. Do not search for the environment or create a "
+        "new one. In kernel mode with a kernel of your own, use the command from the error's hint "
+        "instead. It can also inspect the filesystem. A command is stopped after 120 seconds, so "
+        "start a longer one in the background and write its output to a file. Output is capped; a "
+        "'truncated' flag indicates when it was shortened.",
         {"command": _text("The shell command to run (executed via /bin/sh -c).")},
         ("command",),
         uses_handles=False,

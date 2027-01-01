@@ -1,7 +1,7 @@
 """
 MCP resources for sktime MCP.
 
-Read-only views of the tag catalogue, the demo datasets and component
+Read-only views of the tag catalogue, the datasets and component
 descriptions. Each one reuses an existing tool function, so a resource and the
 matching tool always return the same JSON.
 """
@@ -13,7 +13,6 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, Resource, ResourceTemplate
 
 from sktime_mcp.tools.describe_component import describe_component_tool
-from sktime_mcp.tools.list_available_data import list_available_data_tool
 from sktime_mcp.tools.query_registry import query_registry_tool
 
 TAGS_URI = "sktime://tags"
@@ -21,7 +20,7 @@ DATASETS_URI = "sktime://datasets"
 COMPONENT_URI_PREFIX = "sktime://components/"
 JSON_MIME_TYPE = "application/json"
 
-_TAG_PAGE_SIZE = 200
+_PAGE_SIZE = 200
 # Class names and dotted aliases only; anything else is rejected before lookup.
 _COMPONENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
@@ -38,9 +37,9 @@ def get_resources() -> list[Resource]:
         ),
         Resource(
             name="datasets",
-            title="sktime demo datasets",
+            title="sktime datasets",
             uri=DATASETS_URI,
-            description="Built-in demo datasets grouped by task, as list_available_data returns.",
+            description="sktime's datasets with their options, as query_registry(task='dataset') returns.",
             mime_type=JSON_MIME_TYPE,
         ),
     ]
@@ -59,17 +58,17 @@ def get_resource_templates() -> list[ResourceTemplate]:
     ]
 
 
-def _read_all_tags() -> dict[str, Any]:
-    tags: list[Any] = []
+def _read_all(task: str) -> dict[str, Any]:
+    found: list[Any] = []
     offset = 0
     while True:
-        page = query_registry_tool(task="tag", limit=_TAG_PAGE_SIZE, offset=offset)
+        page = query_registry_tool(task=task, limit=_PAGE_SIZE, offset=offset)
         if not page["success"]:
             return page
-        tags.extend(page["results"])
+        found.extend(page["results"])
         if not page["has_more"]:
-            return {"success": True, "results": tags, "total": len(tags)}
-        offset += _TAG_PAGE_SIZE
+            return {"success": True, "results": found, "total": len(found)}
+        offset += _PAGE_SIZE
 
 
 def _read_component(name: str) -> dict[str, Any]:
@@ -85,9 +84,9 @@ def read_resource(uri: str) -> dict[str, Any]:
     component name, or a lookup that fails (e.g. an unregistered component).
     """
     if uri == TAGS_URI:
-        result = _read_all_tags()
+        result = _read_all("tag")
     elif uri == DATASETS_URI:
-        result = list_available_data_tool(is_demo=True)
+        result = _read_all("dataset")
     elif uri.startswith(COMPONENT_URI_PREFIX):
         result = _read_component(uri.removeprefix(COMPONENT_URI_PREFIX))
     else:

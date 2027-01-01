@@ -7,7 +7,6 @@ reports what sktime returned or raised. It makes no decision that sktime makes.
 
 import inspect
 import logging
-import sys
 import threading
 import warnings
 from collections.abc import Callable
@@ -15,6 +14,12 @@ from typing import Any
 
 from sktime_mcp.core import results
 from sktime_mcp.core.arguments import Source, resolve_call, resolve_spec
+from sktime_mcp.core.environment import (
+    install_command,
+    install_hint,
+    missing_in,
+    notice_new_packages,
+)
 from sktime_mcp.core.history import changes_object, get_history
 from sktime_mcp.core.jobs import JOB_THREADS
 from sktime_mcp.core.store import check_name, get_store, is_data, is_sktime_object
@@ -48,10 +53,7 @@ def failure(error: Exception) -> dict[str, Any]:
         "error_type": type(error).__name__,
     }
     if isinstance(error, ModuleNotFoundError) or "pip install" in message:
-        response["hint"] = (
-            f"Install missing packages into the server's environment with: "
-            f"{sys.executable} -m pip install <package>"
-        )
+        response["hint"] = install_hint(message)
     elif words := getattr(error, "passed_as_text", None):
         names = ", ".join(repr(w) for w in words)
         response["hint"] = f"There is no handle called {names}, so it was passed on as text."
@@ -147,6 +149,7 @@ def guarded(operation: Callable[[], dict[str, Any]], *, collect: bool = True) ->
     """Run ``operation``, reporting errors and the warnings sktime gave."""
     if not collect:
         try:
+            notice_new_packages()
             return operation()
         except Exception as e:
             logger.error("%s: %s", type(e).__name__, e, exc_info=True)
@@ -188,7 +191,14 @@ def instantiate(spec: str, assign_to: str | None = None) -> dict[str, Any]:
         )
     name = store.put(value, assign_to)
     get_history().add_call(resolved.source, [name])
-    return {"success": True, "handle": name, "result": results.show(value)}
+    response = {"success": True, "handle": name, "result": results.show(value)}
+    if missing := missing_in(value):
+        # sktime creates the object all the same, and complains one package at a time in fit.
+        response["hint"] = (
+            f"Before this can run, it needs packages that are missing here: {', '.join(missing)}. "
+            f"Install all of them with: {install_command(*missing)}"
+        )
+    return response
 
 
 def call_method(

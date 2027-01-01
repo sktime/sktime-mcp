@@ -294,13 +294,13 @@ The full tool reference is in the project documentation: https://sktime-mcp.read
 
 | Need | Tools | What they do |
 | --- | --- | --- |
-| Discover what sktime can do | `query_registry`, `describe_component`, `list_available_data` | Find estimators, functions, tags and datasets, and read their documentation. |
+| Discover what sktime can do | `query_registry`, `describe_component` | Find estimators, functions, tags and datasets, and read their documentation. |
 | Bring data into the session | `load_data`, `inspect_data`, `save_data` | Load datasets and files without changing them, look at them, and save results. |
-| Build and run models | `instantiate`, `call_method`, `call_function`, `get_fitted_params` | Create any sktime object, and call any of its methods or any sktime function. |
+| Build and run models | `instantiate`, `call_method`, `call_function` | Create any sktime object, and call any of its methods or any sktime function. |
 | Evaluate and reproduce | `evaluate`, `export_code`, `save_model`, `load_model` | Cross-validate, export the session as a script, and keep fitted models. |
 | Visualize | `plot` | Draw with sktime's plotting functions. |
 | Manage state | `list_handles`, `release_handle`, `list_jobs`, `check_job_status`, `cancel_job` | See what is in memory, free it, and follow background work. |
-| Repair the environment | `run_command` | Runs any shell command, keep it on ask-every-time. |
+| Repair the environment | `run_command` | Install missing packages where the server runs. It runs any shell command, so keep it on ask-every-time. |
 
 Tool calls create objects under names, called handles, and later calls use those names:
 

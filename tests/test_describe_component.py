@@ -6,6 +6,7 @@ import pytest
 from sktime.utils.dependencies import _check_soft_dependencies
 
 import sktime_mcp.tools.describe_component as describe_component_module
+from sktime_mcp.core.environment import install_command
 
 
 class _MissingDependencyEstimator:
@@ -48,8 +49,8 @@ def test_describe_component_reports_missing_soft_dependencies(monkeypatch):
         "sktime-mcp-missing-package>=1.0",
         "sktime-mcp-missing-option-a or sktime-mcp-missing-option-b",
     ]
-    assert result["install_hint"] == (
-        'pip install "sktime-mcp-missing-package>=1.0" sktime-mcp-missing-option-a'
+    assert result["install_hint"] == install_command(
+        "sktime-mcp-missing-package>=1.0", "sktime-mcp-missing-option-a"
     )
 
 
@@ -78,4 +79,4 @@ def test_describe_prophet_reports_known_missing_soft_dependency():
     assert result["success"]
     assert not result["dependencies_available"]
     assert result["missing_dependencies"] == ["prophet"]
-    assert result["install_hint"] == "pip install prophet"
+    assert result["install_hint"] == install_command("prophet")

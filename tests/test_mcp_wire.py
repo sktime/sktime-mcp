@@ -32,7 +32,7 @@ from sktime_mcp.core.store import get_store
 from sktime_mcp.server import get_tools, server
 from sktime_mcp.tools.catalog import TOOLS
 
-EXPECTED_TOOL_COUNT = 21
+EXPECTED_TOOL_COUNT = 19
 
 
 def _replace_tool(monkeypatch, name, function):
@@ -100,10 +100,10 @@ async def test_wrongly_typed_argument_is_rejected_before_dispatch(monkeypatch):
     def _must_not_run(*args, **kwargs):
         raise AssertionError("tool code ran despite the invalid argument")
 
-    _replace_tool(monkeypatch, "list_available_data", _must_not_run)
+    _replace_tool(monkeypatch, "cancel_job", _must_not_run)
 
     async with _connected_session() as session:
-        result = await session.call_tool("list_available_data", {"is_demo": "false"})
+        result = await session.call_tool("cancel_job", {"job_id": "j", "delete": "false"})
 
     assert result.is_error is True
     body = _body(result)

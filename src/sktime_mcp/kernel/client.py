@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sktime_mcp import __version__
+from sktime_mcp.core.environment import install_command
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ def require_extra() -> None:
     except ImportError as e:
         raise KernelError(
             f"Kernel mode needs extra packages ({e}). Install them with: "
-            f"{sys.executable} -m pip install 'sktime-mcp[kernel]'"
+            + install_command("sktime-mcp[kernel]")
         ) from e
 
 
