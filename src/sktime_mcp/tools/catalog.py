@@ -136,7 +136,8 @@ _ENTRIES = (
         "'ARIMA(order=(1, 1, 1))', 'Detrender() * ARIMA()', 'ExpandingWindowSplitter(fh=[1, 2])', "
         "'ForecastingHorizon([1, 2, 3])'. The expression may use stored handles by name, as in "
         "'ForecastingGridSearchCV(my_model, cv=my_cv, param_grid={\"sp\": [1, 12]})', and np and "
-        "pd. Returns a handle.",
+        "pd. For objects of other libraries, use several lines with imports that end in a return, "
+        "as in 'from pyod.models.knn import KNN\\nreturn PyODDetector(KNN())'. Returns a handle.",
         {"spec": _text("sktime craft specification."), "assign_to": _ASSIGN_ONE},
         ("spec",),
     ),
