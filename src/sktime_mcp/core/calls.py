@@ -88,6 +88,27 @@ def _store_result(
     return {"type": "tuple", "items": described}, names, True
 
 
+def _supplies_fh(bound: Callable[..., Any], args: list[Any], kwargs: dict[str, Any]) -> bool:
+    """Whether a call passes a forecasting horizon.
+
+    A forecaster remembers the horizon it was last asked to predict at, so a
+    predict call with ``fh`` changes what a later plain ``predict()`` returns.
+    Exported code has to keep such a call, or replaying it forecasts other
+    time points than the session did.
+    """
+    if kwargs.get("fh") is not None:
+        return True
+    try:
+        parameters = list(inspect.signature(bound).parameters)
+    except (TypeError, ValueError):
+        return False
+    return (
+        "fh" in parameters
+        and len(args) > parameters.index("fh")
+        and args[parameters.index("fh")] is not None
+    )
+
+
 def check_targets(assign_to: str | list[str] | None) -> None:
     """Reject unusable names before any work is done."""
     for name in assign_to if isinstance(assign_to, list) else [assign_to]:
@@ -239,7 +260,7 @@ def call_method(
             source,
             assign_to=assign_to,
             target=handle,
-            changes=changes_object(method),
+            changes=changes_object(method) or _supplies_fh(bound, args or [], kwargs or {}),
         )
     finally:
         lock.release()
