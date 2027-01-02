@@ -78,3 +78,12 @@ def test_warnings_of_background_jobs_stay_out_of_other_calls():
 )
 def test_unusual_numbers_become_json(value):
     json.dumps([show(value), to_json(value)], allow_nan=False)
+
+
+def test_tags_that_hold_classes_are_shown():
+    calls.instantiate("DateTimeFeatures()", "features")
+    response = calls.call_method("features", "get_tags")
+    assert response["success"], response
+    tags = response["result"]["value"]
+    assert tags["X_inner_mtype"]
+    json.dumps(tags)
