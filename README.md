@@ -1,5 +1,7 @@
 # sktime-mcp
 
+<!-- mcp-name: io.github.sktime/sktime-mcp -->
+
 **[Read the Documentation](https://sktime-mcp.readthedocs.io/en/latest/)** | **[PyPI Package](https://pypi.org/project/sktime-mcp/)**
 
 
