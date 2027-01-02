@@ -6,12 +6,13 @@ import time
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from sktime_mcp.core import calls
 from sktime_mcp.core.history import get_history
 from sktime_mcp.core.jobs import JobManager, JobStatus
-from sktime_mcp.core.results import show, to_json
+from sktime_mcp.core.results import describe_index, show, to_json
 from sktime_mcp.core.store import get_store
 
 
@@ -78,3 +79,10 @@ def test_warnings_of_background_jobs_stay_out_of_other_calls():
 )
 def test_unusual_numbers_become_json(value):
     json.dumps([show(value), to_json(value)], allow_nan=False)
+
+
+def test_level_sizes_of_a_subset_count_only_its_own_labels():
+    index = pd.MultiIndex.from_product([["a", "b"], range(4), range(6)])
+    frame = pd.DataFrame({"y": range(48)}, index=index)
+    assert describe_index(frame.index)["level_sizes"] == [2, 4, 6]
+    assert describe_index(frame.loc[["a"]].index)["level_sizes"] == [1, 4, 6]
