@@ -139,6 +139,11 @@ def test_background_job_runs_in_the_kernel(kernel):
     assert _exec("-c", "print(bg.is_fitted)").stdout == "True\n"
 
 
+def test_component_with_classes_in_its_tags_is_described(kernel):
+    response = kernel.run_tool("describe_component", {"name": "DateTimeFeatures"})
+    assert response["success"], response
+
+
 def test_dead_kernel_is_reported_and_replaced(runtime):
     # Its own file name, as the module's kernel uses this process id.
     kernel = Kernel()
