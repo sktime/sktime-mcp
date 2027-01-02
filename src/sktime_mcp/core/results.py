@@ -126,7 +126,8 @@ def describe_index(index: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"type": type(index).__name__}
     if isinstance(index, pd.MultiIndex):
         out["levels"] = [None if n is None else str(n) for n in index.names]
-        out["level_sizes"] = [len(level) for level in index.levels]
+        # A subset still lists the labels of the whole index in its levels.
+        out["level_sizes"] = [len(level) for level in index.remove_unused_levels().levels]
         return out
     if len(index):
         out["start"], out["end"] = _label(index[0]), _label(index[-1])
