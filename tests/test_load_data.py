@@ -1,5 +1,7 @@
 """Loading keeps data as it is, and refuses to guess."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -207,6 +209,26 @@ def test_save_csv_and_json(tmp_path):
     assert save_data_tool("d", str(tmp_path / "d.csv"), "csv", overwrite=True)["overwritten"]
     records = pd.read_json(save_data_tool("d", str(tmp_path / "d.json"), "json")["saved_path"])
     assert len(records) == 6
+
+
+def test_json_keeps_date_and_period_columns_readable(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "cutoff": pd.period_range("2024-01", periods=2, freq="M"),
+            "day": pd.to_datetime(["2024-01-31", None]),
+            "length": pd.to_timedelta([1, 2], unit="D"),
+        },
+        index=pd.period_range("2023-12", periods=2, freq="M"),
+    )
+    get_store().put(frame, "d")
+    saved = save_data_tool("d", str(tmp_path / "d.json"), "json")
+    assert saved["success"], saved
+    records = json.loads((tmp_path / "d.json").read_text())
+    assert [r["time"] for r in records] == ["2023-12", "2024-01"]
+    assert [r["cutoff"] for r in records] == ["2024-01", "2024-02"]
+    assert [r["length"] for r in records] == ["P1DT0H0M0S", "P2DT0H0M0S"]
+    assert records[0]["day"].startswith("2024-01-31")
+    assert records[1]["day"] is None
 
 
 def test_saving_does_not_change_the_data(tmp_path):

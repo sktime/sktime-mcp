@@ -87,7 +87,10 @@ def save_data_tool(
         if format == "json":
             for column in index_columns:
                 frame[column] = frame[column].astype(str)
-            frame.to_json(target, orient="records", indent=2)
+            # Without a handler, pandas recurses into periods until the process crashes.
+            frame.to_json(
+                target, orient="records", indent=2, date_format="iso", default_handler=str
+            )
         else:
             frame.to_csv(target, index=False)
         response["index_columns"] = index_columns
