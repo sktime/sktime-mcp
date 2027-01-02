@@ -106,6 +106,23 @@ def test_rebound_name_uses_the_latest_steps(tmp_path):
     assert "NaiveForecaster()" not in _replay("p", tmp_path)
 
 
+@pytest.mark.parametrize(
+    "args,kwargs",
+    [([], {"fh": [2, 3]}), ([[2, 3]], {})],
+)
+def test_predict_horizon_is_kept(tmp_path, args, kwargs):
+    # A forecaster remembers the horizon from predict(fh=...), so dropping
+    # that call made the exported script forecast January instead of
+    # February and March.
+    load_data_tool(dataset="airline", assign_to="y")
+    instantiate_tool("NaiveForecaster(sp=12)", "f")
+    call_method_tool("f", "fit", ["y"], {"fh": [1]})
+    call_method_tool("f", "predict", args, kwargs)
+    call_method_tool("f", "predict", assign_to="p")
+    code = _replay("p", tmp_path)
+    assert "[2, 3]" in code
+
+
 @pytest.mark.parametrize("handle", ["missing", "unrecorded"])
 def test_nothing_to_export(handle):
     get_store().put(pd.Series([1]), "unrecorded")
