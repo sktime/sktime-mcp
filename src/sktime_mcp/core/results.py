@@ -55,7 +55,8 @@ def to_json(value: Any, depth: int = 0) -> Any:
 def _short(value: Any) -> str:
     """One line for an object that is not shown itself."""
     shape = getattr(value, "shape", None)
-    if shape is not None and hasattr(value, "dtype" if len(shape) == 1 else "ndim"):
+    # On a class such as pd.DataFrame, shape is a property and not a tuple.
+    if isinstance(shape, tuple) and hasattr(value, "dtype" if len(shape) == 1 else "ndim"):
         return f"<{type(value).__name__} of shape {tuple(shape)}>"
     text = str(value)
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "...[truncated]"
