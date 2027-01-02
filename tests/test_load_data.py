@@ -216,13 +216,17 @@ def test_json_keeps_date_and_period_columns_readable(tmp_path):
         {
             "cutoff": pd.period_range("2024-01", periods=2, freq="M"),
             "day": pd.to_datetime(["2024-01-31", None]),
-        }
+            "length": pd.to_timedelta([1, 2], unit="D"),
+        },
+        index=pd.period_range("2023-12", periods=2, freq="M"),
     )
     get_store().put(frame, "d")
     saved = save_data_tool("d", str(tmp_path / "d.json"), "json")
     assert saved["success"], saved
     records = json.loads((tmp_path / "d.json").read_text())
+    assert [r["time"] for r in records] == ["2023-12", "2024-01"]
     assert [r["cutoff"] for r in records] == ["2024-01", "2024-02"]
+    assert [r["length"] for r in records] == ["P1DT0H0M0S", "P2DT0H0M0S"]
     assert records[0]["day"].startswith("2024-01-31")
     assert records[1]["day"] is None
 
